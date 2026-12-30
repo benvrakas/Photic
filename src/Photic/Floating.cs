@@ -57,7 +57,7 @@ namespace Photic
                 {
                     if (r == null) continue; int id = r.GetInstanceID();
                     if (_taken.ContainsKey(id)) continue; bool cloud = IsCloud(r.sharedMaterial); if (!cloud && !IsBubble(r.sharedMaterial) || r.renderMode == ParticleSystemRenderMode.Mesh || (r.transform.position - eye).sqrMagnitude > Far * Far) continue;
-                    var s = r.GetComponent<ParticleSystem>(); var m = s.main;
+                    var s = r.GetComponent<ParticleSystem>(); if (s == null) continue; var m = s.main; // a copy of something, with parts taken off
                     _taken[id] = new Taken { System = s, Renderer = r, Culling = m.cullingMode, Share = cloud ? 1 : 0.75f, Cloud = cloud }; // a bubble fills about three quarters of its picture
                     // Two hundred bubbles up to 60 cm wide are always around the player, 40 m far. The game shows little of them: none nearer than its picture's fading distance, and none larger than a hundredth of the screen.
                     if (r.transform.parent != null && r.transform.parent.name.StartsWith("WaterParticles", StringComparison.Ordinal)) { var t = _taken[id]; t.Around = true; t.From = r.sharedMaterial.GetFloat("_ClipOffset"); t.Over = Mathf.Max(0.01f, t.From + r.sharedMaterial.GetFloat("_ClipFade")); t.Most = r.maxParticleSize; } // TRIAL(T-79)

@@ -38,7 +38,7 @@ namespace Photic
                 foreach (var r in Particles.All)
                 {
                     if (r == null) continue; int id = r.GetInstanceID(); if (_taken.ContainsKey(id) || _left.Contains(id)) continue; var at = r.transform.position; if (at.y > sea || (at - eye).sqrMagnitude > Far * Far) continue;
-                    var m = r.sharedMaterial; var s = r.GetComponent<ParticleSystem>(); var main = s.main; float scale = Scale(s, main), big = Mathf.Max(main.startSize.constantMax, main.startSize.curveMultiplier) * scale;
+                    var m = r.sharedMaterial; var s = r.GetComponent<ParticleSystem>(); if (s == null) { _left.Add(id); continue; } var main = s.main; float scale = Scale(s, main), big = Mathf.Max(main.startSize.constantMax, main.startSize.curveMultiplier) * scale;
                     // Small puffs would not fill one cell of the fog.
                     if (!IsSmoke(m) || r.renderMode == ParticleSystemRenderMode.Mesh || big < 0.7f || big > 30 || !Outside(r.transform)) { _left.Add(id); continue; }
                     var tint = Color.white; foreach (var p in new[] { "_Color", "_TintColor" }) if (m.HasProperty(p)) tint *= m.GetColor(p);

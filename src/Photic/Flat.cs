@@ -10,7 +10,7 @@ using UnityEngine.Rendering;
 namespace Photic
 {
     /// The game's small flat pictures (splashes, spray, drips, lumps of air) drawn anew. The game's particle systems go on running untouched: they say where, when, how large, which tint and for how long. Only what is drawn for each of their particles is ours:
-    /// torn water, mist and swarms of bubbles by Flat.hlsl, single flying drops by FlatDrops.shader. What a picture stands for is decided by the effect it is used in and by its material, not by the picture: the working notes.
+    /// torn water, mist and swarms of bubbles by Flat.hlsl, single flying drops by FlatDrops.shader. What a picture stands for is decided by the effect it is used in and by its material, not by the picture.
     /// Our own pictures are in photic.pictures beside the mod, made by tools/effect-pictures. They are loaded when this is switched on for the first time.
     public static class Flat
     {

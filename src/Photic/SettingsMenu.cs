@@ -69,7 +69,7 @@ namespace Photic
             else if (Open && !number && Input.GetKeyDown(KeyCode.Escape)) Back();
             if (Typing) GameIgnores() = Time.frameCount + 1;
             if (Open) Keys();
-            Settings.Tick(); MenuButton.Tick();
+            Settings.Tick(); MenuButton.Tick(); if (Settings.Kept) Prompt();
             if (Open && GUIUtility.hotControl != 0 && _used != null) _usedAt = Time.unscaledTime; if (!Open || Tab != "HDR" || Time.unscaledTime > _usedAt + 3) _used = null; HdrOutput.Pattern = !HdrOutput.On ? 0 : _used == Settings.HdrPeak ? 1 : _used == Settings.HdrDark ? 2 : 0;
             if (!Open) ViewDistance.Follow();
             if (_hintUntil == 0 && Player.main != null && !WaitScreen.IsWaiting) _hintUntil = Time.unscaledTime + 12;
@@ -160,7 +160,7 @@ namespace Photic
             }
             GUILayout.EndVertical(); GUILayout.Space(12); GUILayout.BeginVertical();
             Scroll = GUILayout.BeginScrollView(Scroll, false, false, GUIStyle.none, _bar); GUILayout.BeginVertical();
-            if (Listing) Found(); else if (Tab == "Start") StartPage(); else if (Tab == "Presets") Presets(); else if (Tab == "Glow Sources") Things(); else Sliders(Tab);
+            if (Listing) Found(); else if (Tab == "Start") StartPage(); else if (Tab == "Presets") Presets(); else if (Tab == "Glow Sources") Things(); else if (Tab == "Extra Files") Files(); else Sliders(Tab);
             GUILayout.EndVertical(); if (Event.current.type == EventType.Repaint) _high = GUILayoutUtility.GetLastRect().yMax;
             GUILayout.EndScrollView();
             if (Event.current.type == EventType.Repaint) { var r = GUILayoutUtility.GetLastRect(); _shown = r.height; Reveal(); if (!Listing) _left[Tab] = Scroll.y; _list = _window.position + r.position - Scroll; }
@@ -197,7 +197,7 @@ namespace Photic
         private void Say(string s) { _said = s; _saidAt = Time.unscaledTime; }
 
         // ---- Pages ----
-        private static readonly string[] Tabs = { "Start", "Lighting", "Glow Sources", "Water", "Effects", "Glass", "Sky", "View Distance", "Image", "HDR", Settings.Speed, "Presets" };
+        private static readonly string[] Tabs = { "Start", "Lighting", "Glow Sources", "Water", "Effects", "Glass", "Sky", "View Distance", "Image", "HDR", Settings.Speed, "Presets", "Extra Files" };
         public bool Searching => Listing; // for the test
         public void Go(string page, string find = "", bool moved = false) { Tab = page; _find = find; _moved = moved; _unfocus = true; Fresh(); }
         // Coming back to a page, by its button or out of the search, finds it scrolled as it was left. Its button pressed once more goes to the top.
@@ -294,8 +294,42 @@ namespace Photic
         private string Cost(params int[] parts) { float ms = parts.Sum(i => _ms[i]); return ms < 0.005f ? "-" : ms.ToString("0.0", CultureInfo.InvariantCulture) + " ms"; }
 
         // ---- Start ----
+        // ---- Extra Files ----
+        private void MissingNote() // stands at the top of the pages where upscaling is chosen
+        {
+            if (!(ExtraFiles.Note is string none)) return;
+            GUI.color = new Color(1, 0.8f, 0.45f); GUILayout.Label(none, _small); GUI.color = Color.white; Do("Get the Files...", () => Go("Extra Files"), help: "Opens the page that leads you to the missing files and to the folder they belong in.");
+        }
+        private void Files()
+        {
+            GUILayout.Label("DLSS and FSR make the game faster: it is drawn smaller and then enlarged. Their files belong to NVIDIA and AMD and are not part of Photic, so you get them yourself, from the official pages. One of the two is enough. Photic runs without them, but then without upscaling.", _small);
+            Heading("How");
+            GUILayout.Label("1. Press Get File. Your browser opens the official page; press the download button there (\"Download raw file\", the arrow at the top right of the file).\n2. Press Open Folder and move the file from your downloads into it.\n3. The list below says Installed within a second. Then choose Upscaling on the page Speed. If it doesn't switch on, restart the game.", _small);
+            GUILayout.Space(6); Do("Open Folder", ExtraFiles.OpenFolder, help: ExtraFiles.Folder);
+            foreach (bool nvidia in new[] { true, false })
+            {
+                Heading(nvidia ? ExtraFiles.NvidiaCard ? "NVIDIA DLSS: looks best, for GeForce RTX cards" : "NVIDIA DLSS: only for GeForce RTX cards, not for yours" : "AMD FSR: for every card");
+                foreach (var f in ExtraFiles.All.Where(x => x.Nvidia == nvidia))
+                {
+                    bool here = ExtraFiles.Has(f.Name); var r = GUILayoutUtility.GetRect(Wide, 46); var get = new Rect(r.xMax - 110, r.y + 8, 110, 28); var file = f; System.Action page = () => ExtraFiles.OpenPage(file);
+                    if (Add("file " + f.Name, get, null, page)) _help = f.Page;
+                    GUI.Label(new Rect(r.x, r.y, 440, 26), f.Name, _label); GUI.Label(new Rect(r.x, r.y + 24, 500, 22), $"{f.For}, {f.Size}", _small);
+                    GUI.color = here ? new Color(0.5f, 1, 0.6f) : nvidia && !ExtraFiles.NvidiaCard ? new Color(1, 1, 1, 0.35f) : new Color(1, 0.8f, 0.45f); GUI.Label(new Rect(get.x - 100, r.y + 8, 90, 28), here ? "Installed" : "Missing", _label); GUI.color = Color.white;
+                    if (GUI.Button(get, "Get File", _button)) page();
+                }
+            }
+        }
+        /// Once, in the main menu: a player without any upscaler is led to the page. Afterwards only the notes in the menu speak of it.
+        private bool _prompted;
+        public void Prompt()
+        {
+            if (_prompted || Open || uGUI_MainMenu.main == null || !uGUI_MainMenu.main.isActiveAndEnabled || Time.timeSinceLevelLoad < 3) return; _prompted = true;
+            if (!ExtraFiles.NoUpscaler || !_open.Add("Extra Files/asked")) return; _openChanged = true; SetOpen(true); Go("Extra Files");
+        }
+
         private void StartPage()
         {
+            MissingNote();
             Heading("Speed");
             GUILayout.BeginHorizontal(); int level = Settings.Level; float w = (Wide - 12) / 5;
             for (int i = 0; i < Settings.Levels.Length; i++) { int to = i; Do(Settings.Levels[i], () => Settings.Level = to, level == i, w, "level " + i, LevelHelp[i]); GUILayout.Space(3); }
@@ -343,6 +377,7 @@ namespace Photic
         private void Sliders(string tab)
         {
             if (tab == "HDR") HdrNotes();
+            if (tab == Settings.Speed) MissingNote();
             if (tab == Settings.Speed) { string times = ""; for (int i = 0; i < _ms.Length; i++) if (_ms[i] >= 0.05f) times += $"{MsNames[i]} {_ms[i]:0.0}    "; GUILayout.Label("Milliseconds on the graphics card right now:  " + (times == "" ? "not measured yet" : times), _small); }
             foreach (var g in Settings.All.Where(s => s.Tab == tab).GroupBy(s => s.Group))
             {

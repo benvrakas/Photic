@@ -42,8 +42,9 @@ namespace Photic
         public static bool Start()
         {
             if (_tried) return Works;
+            if (!ExtraFiles.HasDlss && ExtraFiles.NvidiaCard) { Why = "file is missing (see the page Extra Files)"; return false; } // asked again later: it may be put there while the game runs
             _tried = true; if (SystemInfo.graphicsDeviceVendorID != 0x10DE || Array.IndexOf(Environment.GetCommandLineArgs(), "-photic-no-nvidia") >= 0) { Why = "needs an NVIDIA RTX card"; return false; }
-            if (!File.Exists(Path.Combine(Folder, "PhoticUpscale.dll")) || !File.Exists(Path.Combine(Folder, "nvngx_dlss.dll"))) { Why = "DLSS files not installed"; return false; }
+            if (!File.Exists(Path.Combine(Folder, "PhoticUpscale.dll"))) { Why = "part PhoticUpscale.dll is missing"; return false; }
             try
             {
                 string data = Path.Combine(Settings.Folder, "dlss"); Directory.CreateDirectory(data);
@@ -65,7 +66,8 @@ namespace Photic
         public static bool StartRebuild()
         {
             if (_triedRebuild) return CanRebuild;
-            _triedRebuild = true; try { CanRebuild = File.Exists(Path.Combine(Folder, "nvngx_dlssd.dll")) && Start() && SNU_CanRebuild() == 1; } catch (Exception e) { Plugin.Log.LogInfo(e.Message); }
+            if (!ExtraFiles.Has("nvngx_dlssd.dll") || !Start()) return false;
+            _triedRebuild = true; try { CanRebuild = Start() && SNU_CanRebuild() == 1; } catch (Exception e) { Plugin.Log.LogInfo(e.Message); }
             PrintLog(); Plugin.Log.LogInfo("DLSS ray reconstruction: " + (CanRebuild ? "works" : "not available")); return CanRebuild;
         }
 
@@ -75,10 +77,11 @@ namespace Photic
         public static bool StartFsr()
         {
             if (_triedFsr) return FsrWorks;
+            if (!ExtraFiles.HasFsr) return false;
             _triedFsr = true;
             try
             {
-                FsrWorks = File.Exists(Path.Combine(Folder, "amd_fidelityfx_upscaler_dx12.dll")) && SNU_StartFsr(Folder) == 1;
+                FsrWorks = SNU_StartFsr(Folder) == 1;
                 if (FsrWorks) { _marker = Plugin.Shader<ComputeShader>("UpscaleMarker.compute"); _event = SNU_RenderEvent(); }
             }
             catch (Exception e) { Plugin.Log.LogInfo(e.Message); }

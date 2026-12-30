@@ -97,7 +97,7 @@ namespace Photic
             int at = Settings.Upscaling.Int; if (at == 5) at = Auto.Step; else Auto.Begin(); bool more = Settings.FrameGeneration.On; if (at == 0 && !more && !HdrOutput.On && Main == null) return;
             if (more && !FrameGen.Start()) more = false; if (more) FrameGen.Follow(Settings.FrameGeneration.Int);
             var with = at == 0 ? With.Stretch : Settings.UpscalingMethod.Int == 0 && Dlss.Start() ? With.Dlss : With.Fsr; // without an RTX card, FSR takes over by itself
-            if (with == With.Fsr && !Dlss.StartFsr()) { ErrorMessage.AddMessage("Upscaling: " + Dlss.Why); Settings.Upscaling.Value = 0; return; }
+            if (with == With.Fsr && !Dlss.StartFsr()) { Settings.Upscaling.Value = 0; if (!ExtraFiles.HasFsr) { ErrorMessage.AddMessage("Upscaling: files are missing. Press F9 and open the page Extra Files."); if (SettingsMenu.Main != null && SettingsMenu.Main.Open) SettingsMenu.Main.Go("Extra Files"); } else ErrorMessage.AddMessage("Upscaling: AMD's FSR does not start on this PC."); return; }
             Create(); Main.Method = with; Main.Scale = Scales[at]; Main.Rebuild = at > 0 && Settings.Rebuild.On && Settings.ModeHere != 2 && with == With.Dlss && Dlss.StartRebuild(); FrameGen.On = more; Main.On = at > 0 || more || HdrOutput.On; // frame generation and HDR need the picture without HUD, which only the split has
         }
 

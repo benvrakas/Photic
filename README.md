@@ -2,7 +2,7 @@
 
 A graphics overhaul for Subnautica: path traced light, a simulated ocean, volumetric water, weather and upscaling. It is named after the photic zone, the depth that sunlight still reaches.
 
-**Status: in development.** There is no download yet, only the source. Things change daily, and the newest parts may not have been tried in the game. Photic is developed on the current Steam version of Subnautica in single player. Nitrox, other mods and Below Zero are untested.
+**Status: in development.** The first beta is on [Nexus Mods](https://www.nexusmods.com/subnautica/mods/4724). Things change daily, and the newest parts may not have been tried in the game. Photic is developed on the current Steam version of Subnautica in single player. Nitrox, other mods and Below Zero are untested.
 
 ## What it does
 - **Light:** path tracing with bounced light, reflections and shadows from the sun, lamps and glowing plants. A simpler light made from voxels is meant for cards without ray tracing.
@@ -10,7 +10,7 @@ A graphics overhaul for Subnautica: path traced light, a simulated ocean, volume
 - **Water:** turbidity per region, light beams, marine snow, and silt that swirls, spreads through caves and settles again.
 - **Sky:** clouds, storms, lightning, haze, sea mist and rain.
 - **Materials:** ground with real depth, glass that bends the view, eyeshine and glittering scales.
-- **Picture:** DLSS and FSR upscaling, FSR frame generation and HDR output.
+- **Picture:** DLSS and FSR upscaling (you add the files of NVIDIA or AMD yourself, the menu leads you to them), FSR frame generation and HDR output.
 - **Menu (F9):** presets, a search and a slider for almost everything. Most effects can be switched back to the game's own, one by one. F10 turns the whole mod off and on.
 
 ## What it needs

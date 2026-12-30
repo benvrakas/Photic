@@ -71,7 +71,7 @@ namespace Photic
         public static void TryLevel(string material, float day, float night) { _tried[material] = new Vector2(day, night); Levels++; _changed = true; }
         public static void ClearLevels() { if (_tried.Count == 0) return; _tried.Clear(); Levels++; _changed = true; }
         internal static bool Level(string material, out Vector2 level) => _tried.TryGetValue(material, out level) || Rule(material, out level);
-        // Glow that was looked at and judged, by exact name: the light it gives by day and at night, in shares of its strongest glow in the game. See GlowLevels. Made by the working notes from the choices on the glow page.
+        // Glow that was looked at and judged, by exact name: the light it gives by day and at night, in shares of its strongest glow in the game. See GlowLevels.
         private static Dictionary<string, Vector2> _rule;
         private static bool Rule(string material, out Vector2 real)
         {

@@ -1,0 +1,53 @@
+// Draws nothing. Marks the place in Unity's stream of commands where the plugin's own commands go (see "Handing over" in plugin.cpp).
+// Naming the textures makes Unity bring them into the state in which the plugin reads and writes them.
+#pragma kernel Upkeep
+#pragma kernel Trace
+#pragma kernel TraceShine
+#pragma kernel TraceFog
+#pragma kernel TraceSea
+#pragma kernel TraceFogSea
+#pragma kernel TraceGlass
+#pragma kernel SeeSky
+#pragma kernel SeeNet
+#pragma kernel SeeSharp
+#pragma kernel SeeLight
+#pragma kernel SeeAir
+
+Texture2D<float4> Sky;
+Texture2D<float4> Surface, SeaPlace, SeaOld, GlassPlace, GlassOld;
+Texture2DArray<float4> Albedo, Glow, Sharp, Sharp2;
+Texture2DArray<float> Ripples;
+RWTexture2D<float4> Output, Shine, FitLoss, FitGlow, SeaOut, GlassOut;
+RWTexture2D<float4> LightOut;
+RWTexture3D<float4> SumLight, SumThrough, LightHere;
+
+[numthreads(1, 1, 1)] void TraceGlass(uint3 id : SV_DispatchThreadID) { if (id.x == 12345) GlassOut[id.xy] = GlassPlace.Load(int3(id.xy, 0)) + GlassOld.Load(int3(id.xy, 0)); }
+[numthreads(1, 1, 1)] void SeeSky(uint3 id : SV_DispatchThreadID) { if (id.x == 12345) Output[id.xy] = Sky.Load(int3(id.xy, 0)); }
+// The light under the waves alone, without a sea of ours.
+[numthreads(1, 1, 1)] void SeeNet(uint3 id : SV_DispatchThreadID) { if (id.x == 12345) Output[id.xy] = Ripples.Load(int4(id, 0)); }
+[numthreads(1, 1, 1)] void SeeSharp(uint3 id : SV_DispatchThreadID) { if (id.x == 12345) Output[id.xy] = Sharp.Load(int4(id, 0)) + Sharp2.Load(int4(id, 0)); }
+[numthreads(1, 1, 1)] void SeeLight(uint3 id : SV_DispatchThreadID) { if (id.x == 12345) LightOut[id.xy] = 1; }
+RWStructuredBuffer<float> AirShadow;
+[numthreads(1, 1, 1)] void SeeAir(uint3 id : SV_DispatchThreadID) { if (id.x == 12345) AirShadow[id.x] = 1; }
+[numthreads(1, 1, 1)] void Upkeep(uint3 id : SV_DispatchThreadID) { }
+[numthreads(1, 1, 1)] void Trace(uint3 id : SV_DispatchThreadID)
+{
+    // Never true, but the compiler does not know that and keeps the textures.
+    if (id.x == 12345) Output[id.xy] = Surface.Load(int3(id.xy, 0)) + Albedo.Load(int4(id, 0)) + Glow.Load(int4(id, 0));
+}
+[numthreads(1, 1, 1)] void TraceShine(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x == 12345) { Output[id.xy] = Surface.Load(int3(id.xy, 0)) + Albedo.Load(int4(id, 0)) + Glow.Load(int4(id, 0)); Shine[id.xy] = 1; }
+}
+[numthreads(1, 1, 1)] void TraceFog(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x == 12345) { Output[id.xy] = Surface.Load(int3(id.xy, 0)) + Albedo.Load(int4(id, 0)) + Glow.Load(int4(id, 0)); Shine[id.xy] = 1; FitLoss[id.xy] = 1; FitGlow[id.xy] = 1; SumLight[id] = 1; SumThrough[id] = 1; LightHere[id] = 1; }
+}
+[numthreads(1, 1, 1)] void TraceSea(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x == 12345) { Output[id.xy] = Surface.Load(int3(id.xy, 0)) + Albedo.Load(int4(id, 0)) + Glow.Load(int4(id, 0)); Shine[id.xy] = 1; SeaOut[id.xy] = SeaPlace.Load(int3(id.xy, 0)) + SeaOld.Load(int3(id.xy, 0)) + Ripples.Load(int4(id, 0)); }
+}
+[numthreads(1, 1, 1)] void TraceFogSea(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x == 12345) { Output[id.xy] = Surface.Load(int3(id.xy, 0)) + Albedo.Load(int4(id, 0)) + Glow.Load(int4(id, 0)); Shine[id.xy] = 1; FitLoss[id.xy] = 1; FitGlow[id.xy] = 1; SumLight[id] = 1; SumThrough[id] = 1; LightHere[id] = 1; SeaOut[id.xy] = SeaPlace.Load(int3(id.xy, 0)) + SeaOld.Load(int3(id.xy, 0)) + Ripples.Load(int4(id, 0)); }
+}

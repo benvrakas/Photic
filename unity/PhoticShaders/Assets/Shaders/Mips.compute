@@ -1,0 +1,21 @@
+// The smaller versions of a texture with several layers (Mips.cs): each point is the middle of the four below it. One run makes three sizes at once, and the next goes on from what it left.
+#pragma kernel First
+#pragma kernel Rest
+Texture2DArray<float4> _From; RWTexture2DArray<float4> _A, _B, _C; RWStructuredBuffer<float4> _Left;
+uint _Layer, _Size, _In, _Out; // layer to begin at; points along the side of what comes in; where the run before left its last size, and where this one leaves it
+groupshared float4 g[64];
+void Halve(uint3 id, uint2 at, uint me, uint step)
+{
+    GroupMemoryBarrierWithGroupSync();
+    if (any(at % (step * 2)) || _Size < step * 2 || any(id.xy >= _Size)) return;
+    float4 c = (g[me] + g[me + step] + g[me + step * 8] + g[me + step * 9]) * 0.25; g[me] = c; uint3 to = uint3(id.xy / (step * 2), id.z + _Layer);
+    if (step == 1) _A[to] = c; else if (step == 2) _B[to] = c; else { _C[to] = c; uint m = _Size / 8; _Left[_Out + (id.z * m + to.y) * m + to.x] = c; }
+}
+[numthreads(8, 8, 1)] void First(uint3 id : SV_DispatchThreadID, uint3 at : SV_GroupThreadID, uint me : SV_GroupIndex)
+{
+    g[me] = _From.Load(int4(id, 0)); Halve(id, at.xy, me, 1); Halve(id, at.xy, me, 2); Halve(id, at.xy, me, 4);
+}
+[numthreads(8, 8, 1)] void Rest(uint3 id : SV_DispatchThreadID, uint3 at : SV_GroupThreadID, uint me : SV_GroupIndex)
+{
+    g[me] = all(id.xy < _Size) ? _Left[_In + (id.z * _Size + id.y) * _Size + id.x] : 0; Halve(id, at.xy, me, 1); Halve(id, at.xy, me, 2); Halve(id, at.xy, me, 4);
+}

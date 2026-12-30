@@ -1,0 +1,183 @@
+// What happens on the water around the player besides the waves: wakes and rings from whatever moves through the surface, and foam that drifts and gathers in streaks.
+// Both are maps that stay where they are in the world while a window of them follows the player: a point's place in the map is its place in the world, wrapped around.
+// The wakes are a small simulation of their own (after Tessendorf's "Interactive Water Surfaces"): long waves run faster than short ones, which is what gives a boat its V.
+#pragma kernel Step
+#pragma kernel Froth
+#pragma kernel Caps
+#pragma kernel FrothFar
+
+#define N 512
+#define M 1024
+#define P 6
+Texture2D<float2> _In; RWTexture2D<float2> _Out;           // height now, height one step ago
+Texture2D<float2> _FrothIn; RWTexture2D<float2> _FrothOut; Texture2D<float2> _Around; float4 _AroundAt; // the wakes, 1 / their metres; fresh foam from things in the water; old foam
+Texture2DArray _SeaSlope, _SeaShift; Texture2D<float2> _CapsNear; float4 _CapsAt, _Break; int4 _CapsWindow; // foam of the waves; how far water must be pushed together to break, how sharply that starts
+Texture2D<float2> _CapsIn; RWTexture2D<float2> _CapsOut; Texture2D<float> _Shore; float4 _ShoreAt; // height of the ground near the surface; 1 / metres of its map, strength, height of the waves
+Texture2D<float4> _Walls; float4 _WallsAt; // way to the nearest outline of something upright in the water and how far that is, in shares of z; 1 / metres of the map, on, z: how far it looks, metres per point
+ SamplerState trilinearRepeatSampler, linearRepeatSampler;
+struct Thing { float2 a, b; float wide, tall; float2 a0, b0; float white, tall0; }; // from end to end, half its width, how far it presses the water down, how much white water its hull makes; now and one step ago
+StructuredBuffer<Thing> _Things;
+int4 _Window, _FrothWindow;  // middle now and one step ago, in points of the map
+float4 _SeaSizes, _Set;      // metres per point, seconds per step, number of things, first of them
+float4 _Drift, _Blow;        // how far the foam has drifted; where the wind blows, how much old foam
+
+// Wave speeds as in deep water, for a grid this coarse, fitted to waves of 0.7 to 5 m. One weight for each distance; the same in all eight directions.
+static const float W[28] = { 1.917336, -0.193811, -0.047604, 0.005540, -0.004391, -0.003355, -0.001462, -0.128301, -0.024923, 0.005535, -0.005460, -0.002600, -0.001574, 0.003548, 0.000760, -0.006504, -0.000523, -0.002022, -0.005905, -0.003846, 0.001376, -0.003061, 0.000290, 0.000564, -0.003984, -0.001200, -0.002905, -0.004350 };
+float Weight(int x, int y) { int lo = min(abs(x), abs(y)), hi = max(abs(x), abs(y)); return W[lo * 7 - lo * (lo - 1) / 2 + hi - lo]; }
+
+int2 Place(uint2 id, int2 middle, int n) { int2 corner = middle - n / 2; return corner + (((int2)id - corner) & (n - 1)); }
+bool Known(int2 p, int2 middle, int n) { return all(p >= middle - n / 2) && all(p < middle + n / 2); }
+float Press(float2 p, float2 a, float2 b, float wide, float tall)
+{
+    if (tall <= 0) return 0; float2 ab = b - a, q = p - a - ab * saturate(dot(p - a, ab) / max(dot(ab, ab), 1e-4)); float s = saturate(1 - dot(q, q) / (wide * wide)); return tall * s * s;
+}
+// How far the things push the water down here, now and before.
+float2 Pressed(float2 p)
+{
+    float2 sum = 0; uint from = (uint)_Set.w, to = from + (uint)_Set.z;
+    for (uint i = from; i < to; i++) { Thing t = _Things[i]; sum += float2(Press(p, t.a, t.b, t.wide, t.tall), Press(p, t.a0, t.b0, t.wide, t.tall0)); }
+    return sum;
+}
+
+groupshared float around[(8 + 2 * P) * (8 + 2 * P)]; groupshared float before[(8 + 2 * P) * (8 + 2 * P)];
+#define W1 (8 + 2 * P)
+[numthreads(8, 8, 1)]
+void Step(uint3 id : SV_DispatchThreadID, uint3 g : SV_GroupID, uint3 t : SV_GroupThreadID, uint i : SV_GroupIndex)
+{
+    // 400 points for 64 threads.
+    for (uint k = i; k < W1 * W1; k += 64)
+    {
+        int2 at = ((int2)g.xy * 8 + int2(k % W1, k / W1) - P) & (N - 1); float2 h = Known(Place(at, _Window.xy, N), _Window.zw, N) ? _In[at] : 0; around[k] = h.x; before[k] = h.y;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    int c = (t.y + P) * W1 + t.x + P; float up = 0;
+    [unroll] for (int y = -P; y <= P; y++) [unroll] for (int x = -P; x <= P; x++) up += around[c + y * W1 + x] * Weight(x, y);
+    int2 at = Place(id.xy, _Window.xy, N); float metre = _Set.x, dt = _Set.y, now = around[c], was = before[c];
+    // The shortest waves rub themselves out, everything else more slowly.
+    float speed = now - was, near = ((around[c - 1] - before[c - 1]) + (around[c + 1] - before[c + 1]) + (around[c - W1] - before[c - W1]) + (around[c + W1] - before[c + W1])) * 0.25;
+    speed = lerp(speed, near, 0.06) * exp(-dt * 0.22);
+    float h = now + speed - 9.81 * dt * dt / metre * up;
+    float2 press = Pressed((at + 0.5) * metre); float push = press.x - press.y; h += push; // up in front of a hull, down behind it
+    // Towards the edge of the map everything calms down, or waves would come back in on the other side.
+    float2 off = abs(at - _Window.xy) / (N * 0.5); float calm = 1 - 0.12 * smoothstep(0.8, 0.97, max(off.x, off.y));
+    h = clamp(h, -0.7, 0.7) * calm; _Out[id.xy] = float2(h, (now + push) * calm); // moved, but not set in motion by it, or it would add up
+}
+
+// Screws churn the water white right behind a boat, over a good part of its width. The faster it goes, the more; small things have none.
+float Churned(float2 p, float dt, float least)
+{
+    float sum = 0; uint from = (uint)_Set.w, to = from + (uint)_Set.z;
+    for (uint i = from; i < to; i++)
+    {
+        Thing t = _Things[i]; if (t.wide < least || t.tall <= 0) continue; float2 v = (t.a + t.b - t.a0 - t.b0) * 0.5 / dt; float speed = length(v); if (speed < 0.6) continue; v /= speed;
+        float r = t.wide * 0.6; float2 q = p - (dot(v, t.a - t.b) > 0 ? t.b : t.a) + v * t.wide * 0.7; sum += saturate(1.3 - 1.3 * dot(q, q) / (r * r)) * saturate((speed - 0.6) / 4);
+    }
+    return sum;
+}
+float Soft(float x) { return sin(x) * 0.6 + sin(x * 1.7 + 1.3) * 0.4; }
+// Wind makes long rolls in the water below, side by side and turning against each other. Foam gathers in lines where two of them go down.
+float2 Rolls(float2 p)
+{
+    float2 wind = _Blow.xy, side = float2(-wind.y, wind.x); float along = dot(p, wind), across = dot(p, side);
+    float line_ = across + 1.6 * Soft(along * 0.09) + 0.5 * Soft(along * 0.31 + 2) , wide = 0.5 + 0.5 * Soft(along * 0.05 + across * 0.02);
+    return side * (-0.10 * sin(line_ * (6.2832 / 7.0)) - 0.05 * sin(line_ * (6.2832 / 2.6) + wide * 3)) + float2(Soft(p.y * 1.3 + p.x * 0.4), Soft(p.x * 1.1 - p.y * 0.5 + 4)) * 0.035;
+}
+// White water around hulls. How fast the water gets pushed aside, along the outward normal of the hull, tells where: at the bow, on the outside of a turn, at the stern of one that goes backwards.
+// Every part is a level that the foam is lifted to, not something added, so slow and fast frames give the same.
+// rough: patches that keep it from being even. x: fresh, y: old, z: bubbles below the surface, w: stirred water, which has no small waves.
+Texture2D _FoamLace; float4 _Hull; // strength of the foam at hulls; every second frame 1
+float Rough(float2 p) { return _FoamLace.SampleLevel(linearRepeatSampler, p / 13, 2).b; }
+float4 Hulls(float2 p, float dt, out float splash)
+{
+    float rough = -1, fine = 0; float4 most = 0; splash = 0; uint from = (uint)_Set.w, to = from + (uint)_Set.z;
+    for (uint i = from; i < to; i++)
+    {
+        Thing t = _Things[i]; float2 ab = t.b - t.a; float r = t.wide * 0.8, along = saturate(dot(p - t.a, ab) / max(dot(ab, ab), 1e-4)); float2 q = p - t.a - ab * along; float d = length(q), off = d - r;
+        if (off > r * 1.5 + 2) continue; splash += abs(Press(p, t.a, t.b, t.wide, t.tall) - Press(p, t.a, t.b, t.wide, t.tall0)) / dt; if (t.white <= 0) continue;
+        [branch] if (rough < 0) { rough = Rough(p); fine = 1 - _FoamLace.SampleLevel(linearRepeatSampler, p / 11, 3).r; }
+        float2 v = (lerp(t.a, t.b, along) - lerp(t.a0, t.b0, along)) / dt, all = (t.a + t.b - t.a0 - t.b0) * 0.5 / dt; float push = dot(v, q / max(d, 1e-3)), speed = length(all), quick = saturate(speed / (2 + r));
+        // The bow wave, broken into patches, and the thin line where the water rubs along the hull.
+        float wide = 0.2 + 0.32 * r * saturate(push / 7), ahead = saturate(push / max(length(v), 0.1)), bow = saturate((push - 0.8) / 3.5) * (1 - 0.55 * pow(ahead, 6)) * exp(-off * off / (wide * wide)) * saturate(0.15 + rough + 0.7 * fine); // it breaks to both sides, less right in front
+        float line_ = saturate(length(v) / 5) * exp(-off * off / 0.05) * saturate(1.7 * fine - 0.35) * 0.8; float4 here = float4(max(bow, line_), 0.5 * bow, bow * 0.7, bow * 0.5);
+        [branch] if (speed > 0.5)
+        {
+            // Behind the stern: churned by the screw, then a smooth lane with foam along its edges.
+            float2 w = all / speed, s = p - (dot(w, ab) > 0 ? t.a : t.b) + w * r * 0.7; float back = dot(s, w), across = abs(dot(s, float2(-w.y, w.x))), here2 = exp(-back * back / (r * r * 0.3 + 0.05)), churn = saturate(1.4 - 1.4 * across * across / (r * r * 0.42)) * here2 * quick;
+            float rim = exp(-(across - r * 0.95) * (across - r * 0.95) / (0.02 + 0.012 * r * r)) * here2 * quick;
+            here = max(here, float4(churn * saturate(0.3 + 1.1 * rough), max(rim * saturate(0.2 + 1.2 * fine), churn * 0.45), churn, saturate(1.5 - across / (r * 1.1)) * here2 * quick));
+        }
+        most = max(most, here * t.white);
+    }
+    return most * _Hull.x;
+}
+Texture2D<float4> _FoamIn; RWTexture2D<float4> _FoamOut;
+[numthreads(8, 8, 1)]
+void Froth(uint3 id : SV_DispatchThreadID)
+{
+    float metre = _Set.x, dt = _Set.y; int2 at = Place(id.xy, _FrothWindow.xy, M); float2 p = (at + 0.5) * metre, world = p + _Drift.xy;
+    // TRIAL(T-69) Something upright near by: its distance, the way out from it and how squarely the waves run against it. Water thrown back from it takes the foam along.
+    float2 away = abs(at - _FrothWindow.xy) * metre, out_ = 0; float near = 1 - smoothstep(36, 44, max(away.x, away.y)), wall = 9, against = 0; float2 push = 0;
+    [branch] if (_WallsAt.y > 0 && near > 0)
+    {
+        float4 w = _Walls.SampleLevel(linearRepeatSampler, world * _WallsAt.x, 0); float2 to = (w.xy * 2 - 1.0039) * _WallsAt.z; // halfway between two walls the ways cancel out, so the distance has a say too
+        [branch] if (w.z < 0.97) { float d = length(to); wall = max(d, w.z * _WallsAt.z - 0.72 * _WallsAt.w); out_ = -to / max(d, 0.05); against = 0.75 - 0.25 * dot(out_, _Blow.xy); push = out_ * (0.1 + 0.45 * _ShoreAt.z * against) * saturate(1.3 - wall); }
+    }
+    float2 from = p - (Rolls(p) + push) * dt; float4 foam = 0;
+    if (Known((int2)floor(from / metre), _FrothWindow.zw, M))
+    {
+        // Stirred water spreads, so a trail gets wider and thinner behind a boat. Old foam stays sharp.
+        float2 u = from / (metre * M); foam = _FoamIn.SampleLevel(linearRepeatSampler, u, 0);
+        float2 d = (_Hull.y > 0 ? float2(1, 1) : float2(1, -1)) / M; float4 round = 0.5 * (_FoamIn.SampleLevel(linearRepeatSampler, u + d, 0) + _FoamIn.SampleLevel(linearRepeatSampler, u - d, 0));
+        foam = lerp(foam, round, saturate(float4(4, 0.2, 6, 6) * dt));
+    }
+    // Steep waves of a wake break.
+    float2 u = world * _AroundAt.x; float s = 0.25 * _AroundAt.x; float2 steep = float2(_Around.SampleLevel(linearRepeatSampler, u + float2(s, 0), 0).x - _Around.SampleLevel(linearRepeatSampler, u - float2(s, 0), 0).x, _Around.SampleLevel(linearRepeatSampler, u + float2(0, s), 0).x - _Around.SampleLevel(linearRepeatSampler, u - float2(0, s), 0).x) * 2;
+    float splash, breaks = saturate(length(steep) - 0.2) * 5; [branch] if (breaks > 0) breaks *= saturate(1.6 * Rough(world)); float4 hull = Hulls(world, dt, splash);
+    foam.x = min(foam.x * exp(-dt * 1.0) + (saturate(splash - 0.25) * 2.4 + breaks) * dt, 1.4); foam.zw *= exp(-dt * float2(0.3, 0.08));
+    // Waves that wash against something solid: where the water's edge is now, and just in front of it. The higher it stands there, the harder it hits.
+    if (_ShoreAt.y > 0)
+    {
+        float ground = _Shore.SampleLevel(linearRepeatSampler, world * _ShoreAt.x, 0);
+        if (near > 0 && (ground > -1.6 || wall < 2))
+        {
+            float up = 0; [unroll] for (int j = 0; j < 4; j++) up += _SeaShift.SampleLevel(trilinearRepeatSampler, float3(world / _SeaSizes[j], j), max(0, log2(metre * 256 / _SeaSizes[j]))).y;
+            float deep = up - ground, edge = saturate(1 - abs(deep - 0.15) / 0.45), shallow = saturate(1 - deep / 1.6) * step(0, deep), hit = saturate(up / max(_ShoreAt.z * 0.5, 0.05)), spots = saturate(0.55 + 0.6 * Soft(world.x * 2.1 + world.y * 1.3) * Soft(world.y * 2.7 - world.x * 0.9));
+            float white = ground > -1.6 ? (edge * (0.35 + 2.2 * hit) + shallow * hit * 0.5) * spots : 0;
+            // A wall has no beach to run up: the white water reaches out from it as a wave comes in and shrinks back behind it, in tongues of uneven length. The solid walls of a room lie up to 0.2 m behind what one sees.
+            [branch] if (wall < 2) { float torn = saturate(0.2 + 0.9 * Rough(world) * spots), reach = 0.35 + torn * (0.5 + (0.9 + 0.8 * _ShoreAt.z) * hit) * against; white = max(white, saturate(2 - 2 * wall / reach) * (0.35 + 2.2 * hit) * (0.1 + 0.8 * torn) * against); }
+            foam.x = min(foam.x + white * (0.25 + 1.6 * _ShoreAt.z) * near * _ShoreAt.y * dt, 1.4);
+        }
+    }
+    float caps = _CapsAt.z > 0 ? _CapsNear.SampleLevel(linearRepeatSampler, world * _CapsAt.z, 0).x : 0;
+    foam.y = min(foam.y * exp(-dt * 0.09) + (caps * 0.35 + foam.x * 0.3) * dt, 1); _FoamOut[id.xy] = max(foam, hull);
+}
+
+// The same foam farther out, coarser. x: the trail of large ships, which stays long after they have gone; y: old foam in streaks, fed by the same breaking waves as near the camera.
+Texture2D<float2> _CapsFar; int4 _FarWindow; float4 _FarSet; // how fast a trail fades, seconds of one step of the things, half the width from which a ship counts as large
+[numthreads(8, 8, 1)]
+void FrothFar(uint3 id : SV_DispatchThreadID)
+{
+    float metre = _Set.x, dt = _Set.y, d = 1.0 / M; int2 at = Place(id.xy, _FarWindow.xy, M); float2 p = (at + 0.5) * metre, world = p + _Drift.xy, from = p - Rolls(p) * dt, u = from / (metre * M), foam = 0;
+    if (Known((int2)floor(from / metre), _FarWindow.zw, M))
+    {
+        foam = _FrothIn.SampleLevel(linearRepeatSampler, u, 0); float round = 0.25 * (_FrothIn.SampleLevel(linearRepeatSampler, u + float2(d, 0), 0).x + _FrothIn.SampleLevel(linearRepeatSampler, u - float2(d, 0), 0).x + _FrothIn.SampleLevel(linearRepeatSampler, u + float2(0, d), 0).x + _FrothIn.SampleLevel(linearRepeatSampler, u - float2(0, d), 0).x);
+        foam.x = lerp(foam.x, round, saturate(2.4 * dt)); // a trail gets wider and thinner
+    }
+    float churned = Churned(world, _FarSet.y, _FarSet.z) * saturate(0.75 + 0.4 * Soft(world.x * 0.9 + world.y * 0.4) * Soft(world.y * 1.1 - world.x * 0.5));
+    foam.x = max(foam.x * exp(-dt * _FarSet.x), churned * 0.8);
+    float caps = 0; if (_CapsAt.z > 0) { float2 off = abs(world - _CapsAt.xy); caps = lerp(_CapsNear.SampleLevel(linearRepeatSampler, world * _CapsAt.z, 0).x, _CapsFar.SampleLevel(linearRepeatSampler, world * _CapsAt.w, 0).x, smoothstep(0.36, 0.46, max(off.x, off.y) * _CapsAt.z)); }
+    foam.y = min(foam.y * exp(-dt * 0.09) + caps * 0.35 * dt, 1); _FrothOut[id.xy] = foam;
+}
+
+// Where waves break. The water is pushed together at the crests; where all the sizes of waves together push it so far that it nearly folds over itself (the Jacobian), it turns white.
+// No size of waves does that alone. The foam stays where it was made while the crest runs on, turns patchy and is eaten away.
+[numthreads(8, 8, 1)]
+void Caps(uint3 id : SV_DispatchThreadID)
+{
+    float metre = _Set.x, dt = _Set.y; int2 at = Place(id.xy, _CapsWindow.xy, M); float2 world = (at + 0.5) * metre, foam = Known(at, _CapsWindow.zw, M) ? _CapsIn[id.xy] : 0; float3 push = 0;
+    // Both maps look at the same sizes of waves, or there would be less foam far away.
+    [unroll] for (int i = 0; i < 4; i++) { float3 uv = float3(world / _SeaSizes[i], i); float level = max(0, log2(0.2 * 256 / _SeaSizes[i])); push += float3(_SeaSlope.SampleLevel(trilinearRepeatSampler, uv, level).zw, _SeaShift.SampleLevel(trilinearRepeatSampler, uv, level).w); }
+    float room = (1 + push.x) * (1 + push.y) - push.z * push.z, breaks = saturate((_Break.x - room) * _Break.y);
+    foam.x = min(foam.x * exp(-dt * 0.9) + breaks * 9 * dt, 1.3);
+    foam.y = min(max(0, foam.y * exp(-dt * 0.1) - dt * 0.02) + foam.x * 0.22 * dt, 1); _CapsOut[id.xy] = foam;
+}

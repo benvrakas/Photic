@@ -1,0 +1,9 @@
+// Tests only: counts the broken points of a picture, notes where one is, and how bright the brightest good one is.
+#pragma kernel Count
+Texture2D<float4> _Picture; RWStructuredBuffer<uint> _Found; uint _Stage;
+[numthreads(8, 8, 1)]
+void Count(uint3 id : SV_DispatchThreadID)
+{
+    uint w, h; _Picture.GetDimensions(w, h); if (id.x >= w || id.y >= h) return; uint3 b = asuint(_Picture[id.xy].rgb) & 0x7fffffff; uint most = max(b.x, max(b.y, b.z)), n = _Stage * 4;
+    if (most >= 0x7f800000) { InterlockedAdd(_Found[n], 1); InterlockedMax(_Found[n + 1], id.y << 16 | id.x); } else InterlockedMax(_Found[n + 2], most);
+}

@@ -1,0 +1,17 @@
+# How strongly glowing materials light their surroundings, compared with the general strength.
+# Each line: a number, then part of a material's name. The first line that fits a material counts. 1 = the general strength, 0 = gives no light.
+# The game reads this file again within a second after it is saved.
+
+# Seamoth screens and lamps. They are right in front of your face, so at full strength they flood the cockpit with teal.
+0.15 Submersible_SeaMoth_indoor
+0.5 Submersible_SeaMoth
+
+# Light panels on base walls: about as bright a room as in the original game.
+1.35 Base_interior_01_wallmods_01
+
+# Lights on the outside of bases, and glowing kelp.
+2 Base_exterior_Corridor_01
+2 Coral_reef_kelp_glow
+
+# Glowing ground, such as lava. It covers whole floors, so it needs far less than a small lamp.
+0.2 Ground 

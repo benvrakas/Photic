@@ -1,0 +1,88 @@
+// The waves of our own sea: four layers of different sizes on top of each other, each worked out live from a real ocean spectrum with an FFT.
+// Sea.cs makes the starting spectrum. After "I Tried Simulating The Entire Ocean" by Acerola, and Tessendorf's and Horvath's papers; own code.
+#pragma kernel Move
+#pragma kernel Rows
+#pragma kernel Columns
+#pragma kernel Finish
+#pragma kernel Height
+
+#define N 256
+Texture2DArray<float4> _Start;       // at every wave: its height now (complex), and that of the wave going the other way
+RWTexture2DArray<float4> _Work;      // two slices per layer, two complex numbers per point
+RWTexture2DArray<float4> _Shift;     // sideways, up, sideways: metres. a = how much moving along x pushes water along z
+RWTexture2DArray<float4> _Slope;     // slope both ways, how much the surface is squeezed both ways
+RWTexture2DArray<float2> _Spread;    // slopes squared, to know how rough the water is where single waves are too small to see
+float4 _Sizes, _Tall;                // metres per layer; how much each layer is made taller
+float _Time, _Chop;
+
+float2 Mul(float2 a, float2 b) { return float2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
+float2 I(float2 a) { return float2(-a.y, a.x); }
+
+// Every wave runs on by itself. Then: everything the picture needs, as sums of waves. Two real pictures fit in one complex one.
+[numthreads(8, 8, 1)]
+void Move(uint3 id : SV_DispatchThreadID)
+{
+    int2 n = int2(id.xy); n -= n >= N / 2 ? N : 0;
+    float2 k = n * (6.28318531 / _Sizes[id.z]); float len = max(length(k), 1e-5);
+    float4 h0 = _Start[id];
+    // Rounded so that everything repeats after 1000 seconds, far longer than anyone will notice, and the time never gets too large to be exact.
+    const float w0 = 6.28318531 / 1000; float w = floor(sqrt(9.81 * len * (1 + len * len * 7.4e-5)) / w0) * w0, s, c; sincos(w * _Time, s, c);
+    float2 h = (Mul(h0.xy, float2(c, s)) + Mul(h0.zw, float2(c, -s))) * _Tall[id.z];
+    if (any(n == -N / 2)) h = 0;
+    float2 ih = I(h), d = k / len;
+    float2 dx = ih * d.x, dz = ih * d.y, dxz = -h * (k.x * d.y), sx = ih * k.x, sz = ih * k.y, dxx = -h * (k.x * d.x), dzz = -h * (k.y * d.y);
+    _Work[uint3(id.xy, id.z * 2)] = float4(dx + I(dz), h + I(dxz));
+    _Work[uint3(id.xy, id.z * 2 + 1)] = float4(sx + I(sz), dxx + I(dzz));
+}
+
+groupshared float4 a[2][N];
+float4 Turn(float4 v, float angle) { float s, c; sincos(angle, s, c); return float4(Mul(v.xy, float2(c, s)), Mul(v.zw, float2(c, s))); }
+float4 J(float4 v) { return float4(I(v.xy), I(v.zw)); }
+// One line of 256 points: four steps of radix 4 (Stockham), all inside one group.
+void Line(uint t, uint line_, uint slice, bool rows)
+{
+    uint r;
+    [unroll] for (r = 0; r < 4; r++) { uint at = t + r * 64; a[0][at] = _Work[uint3(rows ? uint2(at, line_) : uint2(line_, at), slice)]; }
+    uint span = 1;
+    [unroll] for (uint step = 0; step < 4; step++)
+    {
+        GroupMemoryBarrierWithGroupSync();
+        uint from = step & 1, inside = t % span; float angle = 6.28318531 * inside / (span * 4.0);
+        float4 x0 = a[from][t], x1 = Turn(a[from][t + 64], angle), x2 = Turn(a[from][t + 128], angle * 2), x3 = Turn(a[from][t + 192], angle * 3);
+        float4 p = x0 + x2, q = x0 - x2, u = x1 + x3, v = J(x1 - x3);
+        uint to = (t / span) * span * 4 + inside;
+        a[1 - from][to] = p + u; a[1 - from][to + span] = q + v; a[1 - from][to + span * 2] = p - u; a[1 - from][to + span * 3] = q - v;
+        span *= 4;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    [unroll] for (r = 0; r < 4; r++) { uint at = t + r * 64; _Work[uint3(rows ? uint2(at, line_) : uint2(line_, at), slice)] = a[0][at]; }
+}
+[numthreads(64, 1, 1)] void Rows(uint t : SV_GroupIndex, uint3 g : SV_GroupID) { Line(t, g.x, g.y, true); }
+[numthreads(64, 1, 1)] void Columns(uint t : SV_GroupIndex, uint3 g : SV_GroupID) { Line(t, g.x, g.y, false); }
+
+[numthreads(8, 8, 1)]
+void Finish(uint3 id : SV_DispatchThreadID)
+{
+    float4 p = _Work[uint3(id.xy, id.z * 2)], q = _Work[uint3(id.xy, id.z * 2 + 1)];
+    float2 squeeze = q.zw * _Chop;
+    _Shift[id] = float4(p.x * _Chop, p.z, p.y * _Chop, p.w * _Chop);
+    _Slope[id] = float4(q.xy, squeeze);
+    _Spread[id] = q.xy * q.xy;
+}
+
+// How high the water stands above the still sea at some places, for the camera, the player and things that float. Waves also push water sideways, so the
+// point that ends up at a place is looked for in a few steps.
+Texture2DArray<float4> _ShiftIn; SamplerState trilinearRepeatSampler; StructuredBuffer<float4> _Asked; RWStructuredBuffer<float4> _Heights; // place, metres over which to average; height, slope both ways
+float3 ShiftAt(float2 at, float wide)
+{
+    float3 sum = 0;
+    [unroll] for (int i = 0; i < 4; i++) sum += _ShiftIn.SampleLevel(trilinearRepeatSampler, float3(at / _Sizes[i], i), max(0, log2(wide * 256 / _Sizes[i]) + 0.5)).xyz;
+    return sum;
+}
+float HeightAt(float2 at, float wide) { float2 q = at; [unroll] for (int i = 0; i < 5; i++) q = at - ShiftAt(q, wide).xz; return ShiftAt(q, wide).y; }
+[numthreads(32, 1, 1)]
+void Height(uint id : SV_DispatchThreadID)
+{
+    float4 a = _Asked[id]; float d = max(a.w, 0.1) * 0.5;
+    _Heights[id] = float4(HeightAt(a.xz, a.w), (HeightAt(a.xz + float2(d, 0), a.w) - HeightAt(a.xz - float2(d, 0), a.w)) / (2 * d), (HeightAt(a.xz + float2(0, d), a.w) - HeightAt(a.xz - float2(0, d), a.w)) / (2 * d), 0);
+}

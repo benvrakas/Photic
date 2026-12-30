@@ -1,0 +1,592 @@
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using HarmonyLib;
+using UnityEngine;
+using UnityEngine.EventSystems;
+
+namespace Photic
+{
+    /// The settings window. While it is open the game gives it the mouse, the same way it does for its own menus.
+    public unsafe class SettingsMenu : uGUI_InputGroup
+    {
+        public static SettingsMenu Main { get; private set; }
+        public static void Create()
+        {
+            if (Main != null) return;
+            var go = new GameObject("Photic settings", typeof(RectTransform)) { hideFlags = HideFlags.HideAndDontSave };
+            DontDestroyOnLoad(go); go.AddComponent<SceneCleanerPreserve>();
+            Main = go.AddComponent<SettingsMenu>(); Main.Recall();
+        }
+
+        public bool Open { get; private set; }
+        public string Tab = "Start"; // the page
+        public Vector2 Scroll;
+        private uGUI_InputGroup _before;
+        private bool _pause = true, _asked, _paused;
+        private float _speed = 1;
+        private string _help = "", _name = "", _said = "", _toDelete = ""; private float _saidAt;
+        private Rect _window; private float _scale = -1; private float _fps = 60; private readonly float[] _ms = new float[7]; private static readonly string[] MsNames = { "Light", "Water", "Sea", "Sky", "Glass", "Upscaling", "Air" }; // what each part costs the graphics card
+        private float _nextThings;
+        // Glowing materials seen lately. The list on the page is made when the page opens, so no row moves under the mouse.
+        private class Source { public string Material, Name; public Setting Kind; public float Seen; }
+        private readonly Dictionary<string, Source> _sources = new Dictionary<string, Source>(); private List<Source> _listed;
+        private string _hint = "Press F9 for graphics settings"; private float _hintUntil;
+
+        public void SetOpen(bool open)
+        {
+            if (open == Open) return;
+            Open = open;
+            if (open)
+            {
+                _before = Select(true); _looks = null; _at = null; _mouse = Input.mousePosition;
+                if (!_asked) { _asked = true; _pause = !System.AppDomain.CurrentDomain.GetAssemblies().Any(a => a.GetName().Name == "NitroxClient"); } // in co-op the others play on
+                if (_pause) Freeze(true);
+            }
+            else
+            {
+                Freeze(false); GUIUtility.keyboardControl = 0; _typing = ""; _toDelete = "";
+                Deselect(_before != null && _before == uGUI_MainMenu.main && _before.isActiveAndEnabled ? _before : null); _before = null; // the main menu gets the mouse back, or its next click would only wake it up
+                Settings.Tick(true); Remember();
+            }
+        }
+        private void Freeze(bool on)
+        {
+            if (on == _paused) return;
+            if (on) { if (Player.main == null || Time.timeScale == 0) return; _speed = Time.timeScale; Time.timeScale = 0; }
+            else if (Time.timeScale == 0) Time.timeScale = _speed;
+            _paused = on;
+        }
+        public override void OnDeselect() { base.OnDeselect(); if (Open) SetOpen(false); } // another of the game's menus took over
+        // Under the mouse lies this window. If it said "nothing", the game would take a click as leaving the menu (FPSInputModule.ProcessMousePress).
+        public override bool Raycast(PointerEventData eventData, List<RaycastResult> results) { results.Add(new RaycastResult { gameObject = gameObject }); return true; }
+        public override void OnReselect(bool lockMovement) => base.OnReselect(true); // a click selects the window again, without the lock
+
+        protected override void Update()
+        {
+            bool number = _typing != "" || Time.frameCount <= _quiet;
+            if (Plugin.MenuKey != null && !number && Plugin.MenuKey.Value.IsDown()) SetOpen(!Open);
+            else if (Open && !number && Input.GetKeyDown(KeyCode.Escape)) Back();
+            if (Typing) GameIgnores() = Time.frameCount + 1;
+            if (Open) Keys();
+            Settings.Tick(); MenuButton.Tick();
+            if (Open && GUIUtility.hotControl != 0 && _used != null) _usedAt = Time.unscaledTime; if (!Open || Tab != "HDR" || Time.unscaledTime > _usedAt + 3) _used = null; HdrOutput.Pattern = !HdrOutput.On ? 0 : _used == Settings.HdrPeak ? 1 : _used == Settings.HdrDark ? 2 : 0;
+            if (!Open) ViewDistance.Follow();
+            if (_hintUntil == 0 && Player.main != null && !WaitScreen.IsWaiting) _hintUntil = Time.unscaledTime + 12;
+            if (Time.unscaledTime >= _nextThings) { _nextThings = Time.unscaledTime + 1; Look(); }
+            if (!Open) { _listed = null; return; }
+            _fps = Mathf.Lerp(_fps, 1 / Mathf.Max(Time.unscaledDeltaTime, 1e-4f), 0.05f);
+            var s = NativeRays.GetStats(); float Of(NativeRays.Part p) => NativeRays.Ms(s, p);
+            void Blend(int i, float ms) => _ms[i] = _ms[i] == 0 ? ms : Mathf.Lerp(_ms[i], ms, 0.05f);
+            Blend(0, Of(NativeRays.Part.Rays) + Of(NativeRays.Part.Smoothing) + Of(NativeRays.Part.LightDrawing) + (float)s.BuildMs); Blend(1, (float)s.VolumeMs); Blend(2, Of(NativeRays.Part.SeaRays) + Of(NativeRays.Part.Waves) + Of(NativeRays.Part.Wet));
+            Blend(3, Of(NativeRays.Part.Sky)); Blend(4, Of(NativeRays.Part.GlassRays) + Of(NativeRays.Part.GlassDrawing)); Blend(5, (float)Dlss.GetStats().GpuMs); Blend(6, Of(NativeRays.Part.Air));
+        }
+        private void Look()
+        {
+            if (Illumination.Main == null || Illumination.Main.Scene == null) return;
+            var s = NativeRays.GetStats();
+            for (int i = 0; i < 12; i++)
+            {
+                if (s.StrongLight[i] <= 0) continue;
+                int at = (int)s.StrongMaterial[i]; string n = Illumination.Main.Scene.MaterialAt(at); if (n == "?") continue;
+                if (!_sources.TryGetValue(n, out var o)) _sources[n] = o = new Source { Material = n, Name = Readable(n), Kind = Illumination.Main.Scene.KindAt(at) };
+                o.Seen = Time.unscaledTime;
+            }
+        }
+        private void LateUpdate() { if (Open) { Cursor.lockState = CursorLockMode.None; Cursor.visible = true; } }
+        private void OnApplicationQuit() { Settings.Tick(true); }
+
+        // ---- Drawing ----
+        private GUIStyle _box, _title, _groupStyle, _label, _small, _button, _tab, _tabOn, _field, _track, _thumb, _bar, _smallButton, _page, _pageOn, _off, _findStyle, _faint, _right, _under, _link;
+        private static Texture2D Plain(float r, float g, float b, float a) { var t = new Texture2D(1, 1, TextureFormat.RGBA32, false) { hideFlags = HideFlags.HideAndDontSave }; t.SetPixel(0, 0, new Color(r, g, b, a)); t.Apply(); return t; }
+        private Texture2D _back, _backThin, _fill, _mark, _chosen;
+        private void MakeStyles()
+        {
+            _back = Plain(0.03f, 0.07f, 0.1f, 0.93f); _backThin = Plain(0.03f, 0.07f, 0.1f, 0.35f); _fill = Plain(0.2f, 0.62f, 0.75f, 1); _mark = Plain(1, 1, 1, 0.35f); _chosen = Plain(0.2f, 0.62f, 0.75f, 0.28f);
+            var white = new Color(0.9f, 0.95f, 0.97f); var button = Plain(0.1f, 0.2f, 0.27f, 1); var hover = Plain(0.15f, 0.33f, 0.42f, 1); var on = Plain(0.13f, 0.46f, 0.58f, 1); var field = Plain(0.06f, 0.12f, 0.16f, 1);
+            _box = new GUIStyle(); _box.padding = new RectOffset(16, 16, 12, 12);
+            _label = new GUIStyle(GUI.skin.label) { fontSize = 16, margin = new RectOffset(0, 0, 0, 0), alignment = TextAnchor.MiddleLeft, wordWrap = false, clipping = TextClipping.Clip }; _label.normal.textColor = white;
+            _small = new GUIStyle(_label) { fontSize = 14, wordWrap = true, alignment = TextAnchor.UpperLeft }; _small.normal.textColor = new Color(0.65f, 0.75f, 0.8f);
+            _title = new GUIStyle(_label) { fontSize = 20, fontStyle = FontStyle.Bold };
+            _groupStyle = new GUIStyle(_label) { fontSize = 16, fontStyle = FontStyle.Bold }; _groupStyle.normal.textColor = new Color(0.4f, 0.8f, 0.92f);
+            _button = new GUIStyle(GUI.skin.button) { fontSize = 14, border = new RectOffset(0, 0, 0, 0), margin = new RectOffset(0, 0, 0, 0), padding = new RectOffset(2, 2, 2, 2) };
+            void Paint(GUIStyle s, Texture2D n, Texture2D h) { s.normal.background = n; s.hover.background = h; s.active.background = on; s.focused.background = h; s.normal.textColor = s.hover.textColor = s.active.textColor = s.focused.textColor = white; }
+            Paint(_button, button, hover); _tab = new GUIStyle(_button); _tabOn = new GUIStyle(_tab); Paint(_tabOn, on, on);
+            _smallButton = new GUIStyle(_button) { fontSize = 13 };
+            _field = new GUIStyle(GUI.skin.textField) { fontSize = 14, alignment = TextAnchor.MiddleCenter, border = new RectOffset(0, 0, 0, 0), margin = new RectOffset(0, 0, 0, 0), padding = new RectOffset(2, 2, 2, 2) }; Paint(_field, field, hover);
+            _page = new GUIStyle(_tab) { fontSize = 16, alignment = TextAnchor.MiddleLeft, padding = new RectOffset(12, 6, 2, 2) }; _pageOn = new GUIStyle(_page); Paint(_pageOn, on, on);
+            _off = new GUIStyle(_label) { fontSize = 14, alignment = TextAnchor.MiddleCenter }; _off.normal.textColor = new Color(0.5f, 0.6f, 0.65f);
+            _findStyle = new GUIStyle(_field) { fontSize = 15, alignment = TextAnchor.MiddleLeft, padding = new RectOffset(10, 10, 2, 2) }; Paint(_findStyle, button, hover); _faint = new GUIStyle(_label); _faint.normal.textColor = new Color(0.55f, 0.65f, 0.7f);
+            _right = new GUIStyle(_label) { alignment = TextAnchor.MiddleRight }; _under = new GUIStyle(_label) { fontSize = 12, alignment = TextAnchor.UpperCenter }; _link = new GUIStyle(_groupStyle); _link.hover.textColor = Color.white;
+            _track = new GUIStyle(); _thumb = new GUIStyle(); _bar = GUI.skin.verticalScrollbar;
+        }
+
+        // For the test that clicks with the real mouse: where a page, a button or the handle of a slider was last drawn, in the window's own units.
+        private readonly Dictionary<string, Vector2> _places = new Dictionary<string, Vector2>(), _inList = new Dictionary<string, Vector2>(); private Vector2 _list;
+        public Vector2 PlaceOf(string name) => _inList.TryGetValue(name, out var at) ? _list + at : _places.TryGetValue(name, out at) ? at : Vector2.zero;
+        public List<string> Rows => _listed == null ? new List<string>() : _listed.Select(o => "thing " + o.Material).ToList(); // in the order shown, for the test
+        /// How high the page is and how much of it shows at once; and texts too wide for their place. For the test.
+        public Vector2 Heights => new Vector2(_high, _shown); private float _high, _shown; public readonly HashSet<string> Tight = new HashSet<string>(); public bool Checking;
+        private void Fits(string text, GUIStyle style, float width) { if (Checking && Event.current.type == EventType.Repaint && style.CalcSize(new GUIContent(text)).x > width + 0.5f) Tight.Add(text); }
+
+        private const float RowHeight = 31, Width = 880, Side = 140, Wide = Width - Side - 32 - 18; // the window, the list of pages, and what is left for a page
+        private void OnGUI()
+        {
+            if (_back == null) MakeStyles();
+            float scale = Mathf.Max(0.75f, Screen.height / 1080f); GUI.matrix = Matrix4x4.Scale(new Vector3(scale, scale, 1));
+            float wide = Screen.width / scale, high = Screen.height / scale;
+            if (!Open)
+            {
+                if (Time.unscaledTime < _hintUntil && Event.current.type == EventType.Repaint)
+                { GUI.DrawTexture(new Rect(20, 20, 330, 34), _back); GUI.Label(new Rect(34, 20, 316, 34), _hint, _label); }
+                return;
+            }
+            GUI.depth = -1000;
+            // A text field keeps the keyboard until it is taken away, and that works only in here. A click elsewhere takes it; so do Esc and a change of page.
+            TypingKeys(); if (_unfocus || Event.current.type == EventType.MouseDown && _typing == "" && !_findBox.Contains(Event.current.mousePosition)) { GUIUtility.keyboardControl = 0; _unfocus = false; }
+            if (HdrOutput.Pattern != 0 && Event.current.type == EventType.Repaint) { var r = new Rect(wide * 0.3f - 190, high * 0.65f, 380, 34); GUI.DrawTexture(r, _back); GUI.Label(new Rect(r.x + 14, r.y, r.width - 20, 34), HdrOutput.Pattern == 1 ? "Pull up until the inner square just disappears" : "Pull up until the inner square can just be seen", _label); }
+            if (_scale != scale) { _scale = scale; _window = new Rect(wide - Width - 24, 24, Width, high - 48); }
+            GUI.DrawTexture(_window, GUIUtility.hotControl != 0 && _used != null && Time.unscaledTime < _usedAt + 0.2f ? _backThin : _back); // see the picture while pulling a slider
+            GUILayout.BeginArea(_window, _box);
+            if (Event.current.type == EventType.Repaint) { _help = ""; _stops.Clear(); _numbers.Clear(); }
+            Head();
+            GUILayout.Space(8); GUILayout.BeginHorizontal();
+            GUILayout.BeginVertical(GUILayout.Width(Side - 12));
+            foreach (var t in Tabs)
+            {
+                bool hit = GUILayout.Button(t, t == Tab && !Listing ? _pageOn : _page, GUILayout.Height(34));
+                if (Event.current.type == EventType.Repaint) _places[t] = _window.position + GUILayoutUtility.GetLastRect().center;
+                GUILayout.Space(3); if (hit) { bool again = t == Tab && !Listing; Go(t); if (!again) Return(); }
+            }
+            GUILayout.EndVertical(); GUILayout.Space(12); GUILayout.BeginVertical();
+            Scroll = GUILayout.BeginScrollView(Scroll, false, false, GUIStyle.none, _bar); GUILayout.BeginVertical();
+            if (Listing) Found(); else if (Tab == "Start") StartPage(); else if (Tab == "Presets") Presets(); else if (Tab == "Glow Sources") Things(); else Sliders(Tab);
+            GUILayout.EndVertical(); if (Event.current.type == EventType.Repaint) _high = GUILayoutUtility.GetLastRect().yMax;
+            GUILayout.EndScrollView();
+            if (Event.current.type == EventType.Repaint) { var r = GUILayoutUtility.GetLastRect(); _shown = r.height; Reveal(); if (!Listing) _left[Tab] = Scroll.y; _list = _window.position + r.position - Scroll; }
+            GUILayout.EndVertical(); GUILayout.EndHorizontal(); GUILayout.Space(6);
+            GUILayout.Label(_help.Length > 0 ? _help : Time.unscaledTime < _saidAt + 5 ? _said : GameInput.IsPrimaryDeviceGamepad() ? "Up / down: choose   Left / right: change   Confirm: switch, open   Shoulder buttons: pages   Back: close" : "Point at a setting to read what it does.   F9 / Esc: close   F10: Photic on or off   Also: arrow keys, Enter, Page Up / Down", _small, GUILayout.Height(72));
+            GUILayout.EndArea();
+        }
+        private void Head()
+        {
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Photic", _title, GUILayout.Width(80), GUILayout.Height(30));
+            GUILayout.Label($"{_fps:0} FPS{(FrameGen.On && FrameGen.Works && FrameGen.Shown.y > 0 ? $" (real: {FrameGen.Shown.x:0}, shown: {FrameGen.Shown.y:0})" : "")}{(Settings.Upscaling.Int == 5 && Upscaler.Working ? "   Auto: " + Upscaler.Auto.Names[Upscaler.Auto.Step] : "")}", _small, GUILayout.Height(24)); GUILayout.FlexibleSpace();
+            bool on = Check(!Settings.Off, "Photic On"); if (on == Settings.Off) Settings.Off = !on;
+            if (Player.main != null) { bool pause = Check(_pause, "Pause Game"); if (pause != _pause) { _pause = pause; Freeze(pause); } }
+            if (GUILayout.Button("X", _button, GUILayout.Width(30), GUILayout.Height(26))) SetOpen(false);
+            GUILayout.EndHorizontal(); GUILayout.Space(4);
+            GUILayout.BeginHorizontal();
+            GUI.SetNextControlName(Finder); string find = GUILayout.TextField(_find, 40, _findStyle, GUILayout.Width(300), GUILayout.Height(28)); var box = GUILayoutUtility.GetLastRect();
+            if (find != _find) { _find = find; Fresh(); }
+            if (_find.Length == 0 && GUI.GetNameOfFocusedControl() != Finder) GUI.Label(new Rect(box.x + 10, box.y, box.width, box.height), "Search all settings (Ctrl+F)", _faint);
+            if (Event.current.type == EventType.Repaint) { _places["Search"] = _window.position + box.center; _findBox = new Rect(_window.position + box.position, box.size); if (_toFinder) { _toFinder = false; GUI.FocusControl(Finder); } }
+            GUILayout.Space(6); if (GUILayout.Button("Changed", _moved ? _tabOn : _tab, GUILayout.Width(90), GUILayout.Height(28))) { _moved = !_moved; Fresh(); }
+            if (Event.current.type == EventType.Repaint) { var r = GUILayoutUtility.GetLastRect(); _places["Changed"] = _window.position + r.center; if (r.Contains(Event.current.mousePosition)) _help = "Shows only what you changed: what differs from the preset or from the speed level in use."; }
+            GUILayout.Space(10); GUILayout.Label($"Look: {Settings.Current}{(Settings.Changed ? " (changed)" : "")}      Speed: {(Settings.Level < 0 ? "Custom" : Settings.Levels[Settings.Level])}", _label, GUILayout.Height(28));
+            GUILayout.EndHorizontal();
+        }
+        private bool Check(bool on, string text)
+        {
+            var r = GUILayoutUtility.GetRect(130, 26, GUILayout.Width(130));
+            var b = new Rect(r.x, r.y + 5, 16, 16); GUI.DrawTexture(b, _mark); if (on) GUI.DrawTexture(new Rect(b.x + 3, b.y + 3, 10, 10), _fill);
+            GUI.Label(new Rect(r.x + 24, r.y, r.width - 24, 26), text, _label);
+            return GUI.Button(r, GUIContent.none, GUIStyle.none) ? !on : on;
+        }
+        private void Say(string s) { _said = s; _saidAt = Time.unscaledTime; }
+
+        // ---- Pages ----
+        private static readonly string[] Tabs = { "Start", "Lighting", "Glow Sources", "Water", "Effects", "Glass", "Sky", "View Distance", "Image", "HDR", Settings.Speed, "Presets" };
+        public bool Searching => Listing; // for the test
+        public void Go(string page, string find = "", bool moved = false) { Tab = page; _find = find; _moved = moved; _unfocus = true; Fresh(); }
+        // Coming back to a page, by its button or out of the search, finds it scrolled as it was left. Its button pressed once more goes to the top.
+        private readonly Dictionary<string, float> _left = new Dictionary<string, float>(); private void Return() { if (_left.TryGetValue(Tab, out float y)) Scroll.y = y; }
+        private void Fresh() { Scroll = Vector2.zero; _toDelete = ""; _typing = ""; _listed = null; _hits = null; _at = null; }
+        // A page's groups whose fine sliders show too. Kept in a small file of its own, because it is no setting.
+        private readonly HashSet<string> _open = new HashSet<string>(); private bool _openChanged; private static string OpenFile => System.IO.Path.Combine(Settings.Folder, "menu.txt");
+        public void Unfold(string page, string group, bool open) { if (open ? _open.Add(page + "/" + group) : _open.Remove(page + "/" + group)) _openChanged = true; }
+        private void Remember()
+        {
+            if (!_openChanged || !Settings.Kept) return; _openChanged = false;
+            try { System.IO.Directory.CreateDirectory(Settings.Folder); System.IO.File.WriteAllLines(OpenFile, _open); } catch (System.Exception e) when (e is System.IO.IOException || e is System.UnauthorizedAccessException) { Plugin.Log.LogWarning(e.Message); }
+        }
+        private void Recall()
+        {
+            if (!Settings.Kept) return;
+            try { if (System.IO.File.Exists(OpenFile)) foreach (var l in System.IO.File.ReadAllLines(OpenFile)) _open.Add(l); } catch (System.Exception e) when (e is System.IO.IOException || e is System.UnauthorizedAccessException) { Plugin.Log.LogWarning(e.Message); }
+        }
+
+        // ---- Without a mouse: every row of the page is a stop for the controller or the arrow keys ----
+        private class Stop { public string Id; public Rect At; public System.Action<int> Side; public System.Action Press, Clear; }
+        private readonly List<Stop> _stops = new List<Stop>(); private string _at, _show; private float _nextStep; private Vector2 _mouse;
+        private bool Add(string id, Rect r, System.Action<int> side, System.Action press, System.Action clear = null)
+        {
+            if (Event.current.type != EventType.Repaint) return false;
+            _stops.Add(new Stop { Id = id, At = r, Side = side, Press = press, Clear = clear }); _inList[id] = r.center;
+            if (_at == id) GUI.DrawTexture(new Rect(r.x - 4, r.y, r.width + 4, r.height), _chosen);
+            return _at == id || _at == null && r.Contains(Event.current.mousePosition);
+        }
+        private void Reveal() // scrolls to the stop just reached
+        {
+            var s = _show == null ? null : _stops.Find(x => x.Id == _show); if (s == null) return; _show = null;
+            if (s.At.y < Scroll.y + 40) Scroll.y = Mathf.Max(0, s.At.y - 40); else if (s.At.yMax > Scroll.y + _shown - 20) Scroll.y = s.At.yMax - _shown + 20;
+        }
+        /// One press on the controller or an arrow key: x left and right, y up (-1) and down (1).
+        public void Step(int x, int y)
+        {
+            var now = _stops.Find(s => s.Id == _at); if (_stops.Count == 0) return;
+            if (now == null) { now = _stops.Find(s => s.At.y >= Scroll.y) ?? _stops[0]; _at = _show = now.Id; return; }
+            if (x != 0 && now.Side != null) { now.Side(x); return; }
+            Stop best = null; float least = float.MaxValue;
+            foreach (var s in _stops)
+            {
+                var d = s.At.center - now.At.center; float ahead = x != 0 ? d.x * x : d.y * y, aside = Mathf.Abs(x != 0 ? d.y : s.At.x < now.At.xMax && s.At.xMax > now.At.x ? 0 : d.x);
+                if (ahead < 8 || x != 0 && aside > 8) continue; float far = ahead + aside * 0.05f; if (far < least) { least = far; best = s; }
+            }
+            if (best != null) _at = _show = best.Id;
+        }
+        public void Press() { _stops.Find(s => s.Id == _at)?.Press?.Invoke(); }
+        private void Keys()
+        {
+            if (_typing != "" || Time.frameCount <= _quiet) return;
+            if (Input.GetKey(KeyCode.LeftControl) && Input.GetKeyDown(KeyCode.F)) _toFinder = true;
+            if ((Vector2)Input.mousePosition != _mouse) { _mouse = Input.mousePosition; _at = null; }
+            if (GUIUtility.keyboardControl != 0) return; bool pad = GameInput.IsPrimaryDeviceGamepad();
+            bool Held(KeyCode k, GameInput.Button b) => Input.GetKey(k) || pad && GameInput.GetButtonHeld(b); bool Down(KeyCode k, GameInput.Button b) => Input.GetKeyDown(k) || pad && GameInput.GetButtonDown(b);
+            int x = (Held(KeyCode.RightArrow, GameInput.Button.UIRight) ? 1 : 0) - (Held(KeyCode.LeftArrow, GameInput.Button.UILeft) ? 1 : 0), y = (Held(KeyCode.DownArrow, GameInput.Button.UIDown) ? 1 : 0) - (Held(KeyCode.UpArrow, GameInput.Button.UIUp) ? 1 : 0);
+            if (x == 0 && y == 0) _nextStep = 0;
+            else if (Time.unscaledTime >= _nextStep) { Step(y != 0 ? 0 : x, y); _nextStep = Time.unscaledTime + (_nextStep == 0 ? 0.35f : 0.06f); }
+            if (Down(KeyCode.Return, GameInput.Button.UISubmit)) Press();
+            if (Down(KeyCode.Delete, GameInput.Button.UIClear)) _stops.Find(s => s.Id == _at)?.Clear?.Invoke();
+            int turn = (Down(KeyCode.PageDown, GameInput.Button.UINextTab) ? 1 : 0) - (Down(KeyCode.PageUp, GameInput.Button.UIPrevTab) ? 1 : 0);
+            if (turn != 0) { Go(Tabs[(System.Array.IndexOf(Tabs, Tab) + turn + Tabs.Length) % Tabs.Length]); }
+            if (pad && GameInput.GetButtonDown(GameInput.Button.UICancel)) Back();
+        }
+        // Esc or "back": first out of the search, then out of the window.
+        private void Back() { if (Listing) { Go(Tab); Return(); } else SetOpen(false); }
+
+        // ---- Pieces of a page ----
+        private void Heading(string text) { GUILayout.Space(6); GUILayout.Label(text, _groupStyle, GUILayout.Height(24)); }
+        // A button that the controller reaches too.
+        private void Do(string text, System.Action what, bool on = false, float width = 180, string id = null, string help = null)
+        {
+            if (GUILayout.Button(text, on ? _tabOn : _button, GUILayout.Width(width), GUILayout.Height(28))) what();
+            if (Event.current.type == EventType.Repaint && Add(id ?? text, GUILayoutUtility.GetLastRect(), null, what) && help != null) _help = help;
+        }
+        // A name, some choices beside it, and what it costs right now.
+        private void Choose(string id, string name, string help, string[] choices, int now, System.Action<int> set, System.Func<int, bool> barred = null, string cost = null)
+        {
+            var r = GUILayoutUtility.GetRect(Wide, RowHeight); int n = choices.Length;
+            void Move(int by) { int i = now + by; while (i >= 0 && i < n && barred != null && barred(i)) i += by; if (i >= 0 && i < n) set(i); }
+            if (Add(id, r, Move, () => { if (n == 2) set(1 - now); else Move(1); })) _help = help;
+            Fits(name, _label, 200); GUI.Label(new Rect(r.x, r.y, 200, RowHeight), name, _label); float w = (r.width - 205 - (cost != null ? 85 : 0)) / n;
+            for (int i = 0; i < n; i++)
+            {
+                bool no = barred != null && barred(i); var was = GUI.color; if (no) GUI.color = new Color(1, 1, 1, 0.35f);
+                Fits(choices[i], _tab, w - 3); if (GUI.Button(new Rect(r.x + 205 + i * w, r.y + 2, w - 3, 26), choices[i], i == now ? _tabOn : _tab) && !no) set(i); GUI.color = was;
+            }
+            if (cost != null) GUI.Label(new Rect(r.xMax - 80, r.y, 80, RowHeight), cost, _right);
+        }
+        private static readonly string[] OffOn = { "Off", "On" };
+        private void ChooseOf(Setting s, string name, string cost, string help = null) => Choose(s.Key, name, Help(s, help), s.Choices ?? OffOn, s.Choices != null ? s.Here : s.Value > 0.5f ? 1 : 0, i => s.Value = i, s.Barred, cost);
+        private static string Help(Setting s, string help = null) { help = help ?? s.Help; return s.Idle ? $"{help} ({s.WhyIdle})" : s.Cannot?.Invoke() is string no ? help + " " + no : help; }
+        private string Cost(params int[] parts) { float ms = parts.Sum(i => _ms[i]); return ms < 0.005f ? "-" : ms.ToString("0.0", CultureInfo.InvariantCulture) + " ms"; }
+
+        // ---- Start ----
+        private void StartPage()
+        {
+            Heading("Speed");
+            GUILayout.BeginHorizontal(); int level = Settings.Level; float w = (Wide - 12) / 5;
+            for (int i = 0; i < Settings.Levels.Length; i++) { int to = i; Do(Settings.Levels[i], () => Settings.Level = to, level == i, w, "level " + i, LevelHelp[i]); GUILayout.Space(3); }
+            GUILayout.Label("Custom", level < 0 ? _tabOn : _off, GUILayout.Width(w), GUILayout.Height(28)); GUILayout.EndHorizontal();
+            Heading("Look");
+            const int Across = 6; float side = (Wide - (Across - 1) * 6) / Across; int at = 0; if (_looks == null) _looks = Settings.OwnPresets.Concat(Settings.SavedPresets()).ToList();
+            foreach (string p in _looks)
+            {
+                if (at % Across == 0) GUILayout.BeginHorizontal();
+                var r = GUILayoutUtility.GetRect(side, side * 0.5f + 22, GUILayout.Width(side)); string look = p; System.Action load = () => { Settings.LoadLook(look); Say("Loaded: " + look); };
+                if (Add("look " + p, r, null, load)) _help = p + ". A look never changes the speed settings." + (Settings.Changed ? " Your own changes are lost, unless you save them as a preset first." : "");
+                if (p == Settings.Current) GUI.DrawTexture(new Rect(r.x - 2, r.y - 2, side + 4, side * 0.5f + 4), _fill);
+                GUI.DrawTexture(new Rect(r.x, r.y, side, side * 0.5f), LookPicture.Of(p)); GUI.Label(new Rect(r.x, r.y + side * 0.5f, side, 20), p, _under);
+                if (GUI.Button(r, GUIContent.none, GUIStyle.none)) load();
+                at++; if (at % Across == 0) { GUILayout.EndHorizontal(); GUILayout.Space(4); } else GUILayout.Space(6);
+            }
+            if (at % Across != 0) { GUILayout.FlexibleSpace(); GUILayout.EndHorizontal(); }
+            Heading("What Costs Most, and How Much Right Now");
+            var s = Settings.Mode; ChooseOf(s, "Lighting", Cost(0));
+            ChooseOf(Settings.GlassOn, "Reflections in Glass", Cost(4));
+            Choose("start bend", "Refraction in Glass", "How the view bends in windows, tanks and vehicle glass. Off: seen straight. Fast: only from the picture. Traced: with rays for what the picture doesn't show. The cost is part of Reflections in Glass.", new[] { "Off", "Fast", "Traced" }, !Settings.BendOn.On || Settings.Panes.All(p => p.Value == 0) ? 0 : Settings.Panes.All(p => p.Value <= 1) ? 1 : 2, i =>
+                { Settings.BendOn.Value = i > 0 ? 1 : 0; if (i > 0) foreach (var p in Settings.Panes) p.Value = i == 1 ? 1 : p.Default; }, null, "");
+            Choose("start fog", "Volumetric Water", "Cloudy water, light beams, shadows and silt. Finer: sharper beams, but slower. Off: the game's own fog, without Photic's marine snow and silt.", new[] { "Off", "Low", "Medium", "High" }, Settings.FogOn.Value < 0.5f ? 0 : 1 + Mathf.RoundToInt(Settings.FogFine.Value), i => { Settings.FogOn.Value = i > 0 ? 1 : 0; if (i > 0) Settings.FogFine.Value = i - 1; }, null, Cost(1));
+            ChooseOf(Settings.SeaOn, "Ocean", Cost(2)); ChooseOf(Settings.SkyOn, "Sky and Clouds", Cost(3)); ChooseOf(Settings.AirOn, "Haze and Mist", Cost(6));
+            ChooseOf(Settings.Upscaling, "Upscaling", Cost(5)); ChooseOf(Settings.FrameGeneration, "Frame Generation", "");
+        }
+        private List<string> _looks;
+        private static readonly string[] LevelHelp =
+        {
+            "Low: Path Traced lighting with one bounce, and glass that doesn't bend. For the lowest cost with new lighting.",
+            "Medium: Path Traced lighting with two bounces, and simple refraction in glass.",
+            "High: Path Traced lighting with four bounces. What Photic is made for.",
+            "Highest: a ray for every pixel, finer light beams and more bounces. For pictures and very fast cards.",
+        };
+
+        // ---- Settings ----
+        // The slider that was moved last: some have a picture to adjust by, drawn by hdr.hlsl for as long as they are used.
+        private Setting _used; private float _usedAt; public void Using(Setting s) { _used = s; _usedAt = Time.unscaledTime; }
+        private void HdrNotes()
+        {
+            GUILayout.Label(HdrOutput.Info, _small); string wrong = HdrOutput.State; if (wrong != null) { GUI.color = new Color(1, 0.8f, 0.45f); GUILayout.Label(wrong, _small); GUI.color = Color.white; }
+            if (!HdrOutput.On && HdrOutput.WindowsStretches) GUILayout.Label("Windows' Auto HDR is switched on for this game: it may stretch the ordinary picture, which makes color bands easier to see. With HDR Output running it stays out of the way.", _small);
+            GUILayout.Label("Nits measure brightness. White on an ordinary screen has 100 to 250. These settings belong to your screen: presets never change them.", _small);
+        }
+        private void Sliders(string tab)
+        {
+            if (tab == "HDR") HdrNotes();
+            if (tab == Settings.Speed) { string times = ""; for (int i = 0; i < _ms.Length; i++) if (_ms[i] >= 0.05f) times += $"{MsNames[i]} {_ms[i]:0.0}    "; GUILayout.Label("Milliseconds on the graphics card right now:  " + (times == "" ? "not measured yet" : times), _small); }
+            foreach (var g in Settings.All.Where(s => s.Tab == tab).GroupBy(s => s.Group))
+            {
+                string id = tab + "/" + g.Key; bool open = _open.Contains(id); int more = g.Count(s => !s.Leading), moved = open ? 0 : g.Count(s => !s.Leading && Settings.Moved(s));
+                GUILayout.Space(6); var r = GUILayoutUtility.GetRect(Wide, 26); GUI.Label(new Rect(r.x, r.y, 400, 26), g.Key, _groupStyle);
+                if (more > 0)
+                {
+                    System.Action flip = () => Unfold(tab, g.Key, !open); var b = new Rect(r.xMax - 180, r.y + 1, 180, 24);
+                    if (Add("More " + id, b, null, flip)) _help = open ? "Hides the fine settings of this group." : "Shows the fine settings: " + string.Join(", ", g.Where(s => !s.Leading).Select(s => s.Name)) + ".";
+                    if (GUI.Button(b, open ? "Less" : $"More ({more}){(moved > 0 ? $", {moved} changed" : "")}", _smallButton)) flip();
+                }
+                foreach (var s in g) if (s.Leading || open) Row(s);
+            }
+            GUILayout.Space(10); Do("Reset This Page", () => { foreach (var s in Settings.All) if (s.Tab == tab) s.Value = Settings.Normal(s); }, help: "Puts every setting of this page back to what the preset and the speed level say.");
+        }
+        private void Row(Setting s)
+        {
+            var r = GUILayoutUtility.GetRect(Wide, RowHeight);
+            if (Add(s.Key, r, by => Nudge(s, by), () => { if (s.Choices != null) s.Value = (s.Here + 1) % s.Choices.Length; else if (s.Switch) s.Value = s.Value > 0.5f ? 0 : 1; }, () => s.Value = Settings.Normal(s))) _help = Help(s);
+            GUI.color = s.Idle || s.Tab == "HDR" && s != Settings.Hdr && !HdrOutput.On ? new Color(1, 1, 1, 0.35f) : Color.white;
+            string name = (s.Now != null ? s.Now() : s.Color) is string now0 ? $"{s.Name}: {now0}" : s.Name; Fits(name, _label, 265); GUI.Label(new Rect(r.x, r.y, 265, RowHeight), name, _label);
+            var body = new Rect(r.x + 270, r.y + 1, r.width - 270, 28); float usual = Settings.Normal(s);
+            if (s.Choices != null)
+            {
+                float w = (body.width - 4) / s.Choices.Length;
+                for (int i = 0; i < s.Choices.Length; i++)
+                {
+                    bool barred = s.Barred != null && s.Barred(i); var was = GUI.color; if (barred) GUI.color = new Color(1, 1, 1, 0.35f);
+                    Fits(s.Choices[i], _tab, w - 3); if (GUI.Button(new Rect(body.x + i * w, body.y + 2, w - 3, 24), s.Choices[i], i == s.Here ? _tabOn : _tab) && !barred) s.Value = i; GUI.color = was;
+                    if (Event.current.type == EventType.Repaint && i == Mathf.RoundToInt(usual) && Settings.Moved(s)) GUI.DrawTexture(new Rect(body.x + i * w, body.y + 26, w - 3, 2), _mark); // the usual choice, as the mark on a slider
+                }
+                GUI.color = Color.white; return;
+            }
+            if (s.Switch) { if (GUI.Button(new Rect(body.x, body.y + 2, 70, 24), s.Text, s.Value > 0.5f ? _tabOn : _tab)) s.Value = s.Value > 0.5f ? 0 : 1; Reset(s, body); GUI.color = Color.white; return; }
+            float t = Mathf.InverseLerp(0, 1, s.Slide), normal = Mathf.Pow(Mathf.InverseLerp(s.Min, s.Max, usual), 1 / s.Curve);
+            if (Event.current.type == EventType.Repaint) _inList[s.Key] = new Vector2(body.x + (body.width - Right) * t, body.center.y);
+            float now = Bar(new Rect(body.x, body.y, body.width - Right, 28), t, normal); if (now != t) { if (Mathf.Abs(now - normal) < 0.008f) s.Value = usual; else s.Drag(now); Using(s); } // the mark holds the handle a little
+            Fits(s.Text, _field, NumberWide); Number(new Rect(body.xMax - Right + 8, body.y + 3, NumberWide, 22), s.Key, s.Text, text => { if (s.Type(text)) Using(s); });
+            Reset(s, body); GUI.color = Color.white;
+        }
+        private void Reset(Setting s, Rect body) { if (Settings.Moved(s) && GUI.Button(new Rect(body.xMax - 56, body.y + 3, 52, 22), "Reset", _smallButton)) s.Value = Settings.Normal(s); }
+        // One step with the controller or an arrow key.
+        private void Nudge(Setting s, int by)
+        {
+            if (s.Choices != null) { int i = s.Here + by; while (i >= 0 && i < s.Choices.Length && s.Barred != null && s.Barred(i)) i += by; if (i >= 0 && i < s.Choices.Length) s.Value = i; }
+            else if (s.Switch) s.Value = by > 0 ? 1 : 0;
+            else { s.Step(by); Using(s); }
+        }
+
+        // ---- Search, and "Changed" ----
+        private const string Finder = "search"; private string _find = ""; private bool _moved, _toFinder, _unfocus; private Rect _findBox; private List<Setting> _hits; private string _hitsFor;
+        private bool Listing => _moved || _find.Trim().Length > 0;
+        /// What people call things that are named differently here.
+        private static readonly Dictionary<string, string> Also = new Dictionary<string, string>
+        {
+            ["light.mode"] = "rtx rt raytracing ray tracing path tracing gi global illumination voxel fps performance", ["sea.rays.on"] = "sunbeams sun shafts light shafts crepuscular volumetric", ["sea.rays"] = "sunbeams sun shafts light shafts", ["sun"] = "sunlight day brightness", ["night"] = "moon dark",
+            ["least"] = "too dark gamma brighter caves black", ["openwater"] = "ambient dark brighter", ["brightness"] = "too dark bright light", ["gamma"] = "too dark bright", ["air.bank"] = "island haze", ["fog.amount"] = "fog density murky visibility see farther clear water", ["fog.scatter"] = "fog brightness", ["fog.edge"] = "distance haze pop-in", ["fog.edge.from"] = "distance haze", ["fog.clear"] = "visibility see farther", ["fog.lamps"] = "headlights flashlight cone volumetric", ["fog"] = "volumetric fog",
+            ["sea.caustics.on"] = "light patterns net ripples", ["sea.caustics"] = "light patterns net ripples", ["sea"] = "water waves surface sea fft", ["sea.height"] = "swell rough", ["sea.wake"] = "waves ripples trail boat", ["glass.worn"] = "dirt dirty scratches", ["reflect.bend"] = "refraction distortion", ["glass.bend.craft"] = "refraction distortion cockpit seamoth cyclops prawn", ["glass.bend.base"] = "refraction distortion windows", ["glass.bend.in"] = "refraction distortion aquarium",
+            ["reflect"] = "mirror gloss shiny ssr rtx", ["reflect.glass"] = "mirror windows", ["bloom"] = "glow glare blur halo", ["edges"] = "dark corners", ["grain"] = "noise film", ["sharpen"] = "blurry blur sharpness", ["dither"] = "banding bands", ["tonemap"] = "aces agx filmic", ["saturation"] = "colorful grey gray", ["temperature"] = "white balance warm cold", ["tint"] = "white balance",
+            ["upscaling"] = "dlss fsr fps resolution performance blurry blur taa antialiasing anti-aliasing dlaa", ["upscaler"] = "nvidia amd dlss fsr", ["framegen"] = "fps smooth nvidia amd dlss fsr fluid", ["upscaling.target"] = "fps dynamic resolution", ["rebuild"] = "dlss denoiser rtx nvidia", ["memory.pool"] = "stutter hitch lag fps", ["dx12"] = "directx dx11 d3d api", ["rays.size"] = "noise resolution fps", ["rays"] = "spp noise fps", ["bounces"] = "fps depth", ["smoothing"] = "noise blur",
+            ["view.distance"] = "draw distance render distance lod pop-in detail fps", ["view.far"] = "draw distance render distance lod pop-in", ["view.fade"] = "pop-in popping", ["view.map"] = "draw distance render distance", ["hdr"] = "nits display monitor", ["eyes"] = "eyes glow reaper", ["scales"] = "sparkle fish", ["dust.on"] = "dust particles plankton specks", ["dust"] = "dust particles plankton specks", ["plumes"] = "blood ink gas vents", ["silt"] = "sand mud dirt", ["kick"] = "dust kicked-up sand mud dirt",
+            ["relief"] = "tessellation displacement parallax rocks", ["ground.vary"] = "tiling texture repetition", ["sky"] = "clouds atmosphere", ["cloud.cover"] = "weather overcast", ["weather.storms"] = "bad weather rain", ["sky.lightning"] = "flash epilepsy thunder", ["air.mist"] = "fog", ["air.amount"] = "fog distance", ["air.bank.amount"] = "fog islands hide", ["memory.light"] = "ghosting lag noise", ["memory.shine"] = "ghosting lag noise", ["memory.direct"] = "ghosting trails noise",
+        };
+        // The everyday words for what has an exact name here, by the first part of the key.
+        private static readonly Dictionary<string, string> Everyday = new Dictionary<string, string> { ["fog"] = "fog haze murky", ["dust"] = "dust particles particulate detritus", ["kick"] = "dust kicked-up sediment", ["silt"] = "dust sediment", ["air"] = "fog mist haze" };
+        /// All settings that fit the words, best first: by name, then by other words for it, then by page, group and help text.
+        public static List<Setting> Find(string words)
+        {
+            string all = words.Trim().ToLowerInvariant(); var parts = all.Split(new[] { ' ' }, System.StringSplitOptions.RemoveEmptyEntries); if (parts.Length == 0) return new List<Setting>();
+            bool Begins(string text, string part) { for (int i = text.IndexOf(part, System.StringComparison.Ordinal); i >= 0; i = text.IndexOf(part, i + 1, System.StringComparison.Ordinal)) if (i == 0 || !char.IsLetterOrDigit(text[i - 1])) return true; return false; }
+            int Rank(Setting s)
+            {
+                string name = s.Name.ToLowerInvariant(), also = Also.TryGetValue(s.Key, out var a) ? a : "", plain = Everyday.TryGetValue(s.Key.Split('.')[0], out var e) ? e : "", place = (s.Tab + " " + s.Group).ToLowerInvariant(), help = s.Help.ToLowerInvariant();
+                if (name == all) return 0; if (name.StartsWith(all, System.StringComparison.Ordinal)) return 1; if (Begins(name, all)) return 2; if (Begins(also, all)) return 3; int worst = 0;
+                foreach (string p in parts) { int n = Begins(name, p) ? 4 : Begins(also, p) || Begins(plain, p) ? 5 : name.Contains(p) ? 6 : Begins(place, p) ? 7 : Begins(help, p) ? 8 : 99; worst = Mathf.Max(worst, n); }
+                return worst;
+            }
+            return Settings.All.Select(s => (s, r: Rank(s))).Where(x => x.r < 99).OrderBy(x => x.r).Select(x => x.s).ToList();
+        }
+        // The list is made once for each search, so that no row moves away under the mouse when it is put back.
+        private void Found()
+        {
+            string key = _find + "|" + _moved + "|" + Settings.Current;
+            if (_hits == null || _hitsFor != key && Event.current.type == EventType.Layout) { _hitsFor = key; _hits = _find.Trim().Length > 0 ? Find(_find) : Settings.All.ToList(); if (_moved) _hits = _hits.Where(s => Settings.Moved(s)).ToList(); }
+            string count = _hits.Count == 0 ? _moved ? "Nothing differs from the preset and the speed level." : "No setting fits. Try another word." : _hits.Count == 1 ? "1 setting" : $"{_hits.Count} settings{(_hits.Count > Most ? $", the best {Most} are shown" : "")}";
+            GUILayout.Label(count + (_moved && GlowStrengths.Own.Count > 0 ? $"  Also changed: {GlowStrengths.Own.Count} on the page Glow Sources." : ""), _small); string place = "";
+            foreach (var s in _hits.Take(Most))
+            {
+                string here = s.Tab + "  >  " + s.Group; var to = s;
+                if (here != place) { place = here; GUILayout.Space(4); var r = GUILayoutUtility.GetRect(Wide, 24); System.Action go = () => Show(to); if (Add("place " + s.Key, r, null, go)) _help = "Opens the page " + s.Tab + " at this setting."; if (GUI.Button(r, here, _link)) go(); }
+                Row(s);
+            }
+        }
+        private const int Most = 40;
+        /// Opens the page of a setting and scrolls to it.
+        public void Show(Setting s) { Go(s.Tab); if (!s.Leading) Unfold(s.Tab, s.Group, true); _at = _show = s.Key; _mouse = Input.mousePosition; }
+
+        private const float NumberWide = 88, Right = NumberWide + 70; // room for the number and the reset button
+        // A slider with a mark at the default value.
+        private float Bar(Rect r, float t, float normal)
+        {
+            float to = GUI.HorizontalSlider(r, t, 0, 1, _track, _thumb); // draws nothing by itself, but follows the mouse
+            if (Event.current.type == EventType.Repaint)
+            {
+                float y = r.y + r.height / 2 - 2; GUI.DrawTexture(new Rect(r.x, y, r.width, 4), _mark); GUI.DrawTexture(new Rect(r.x, y, r.width * t, 4), _fill);
+                GUI.DrawTexture(new Rect(r.x + r.width * normal - 1, y - 5, 2, 14), _mark); GUI.DrawTexture(new Rect(r.x + (r.width - 8) * t, r.y + 5, 8, 18), _fill);
+            }
+            return to;
+        }
+        // ---- Typing a number ----
+        // One click selects all of it, so that what is typed takes its place; a second click sets the cursor. Enter, Tab (which goes on to the next number) and a click elsewhere take it over, Esc puts the old one back.
+        private string _typing = "", _typed = "", _old = "", _next; private System.Action<string> _take; private Rect _typedIn; private int _select, _quiet = -1;
+        private readonly List<string> _numbers = new List<string>(); // those on the page, from top to bottom
+        private static readonly AccessTools.FieldRef<int> GameIgnores = AccessTools.StaticFieldRefAccess<int>(AccessTools.Field(typeof(GameInput), "clearInputFrame")); // up to this frame the game sees no key; its own ClearInput would also take the mouse from us
+        /// A text field has the keyboard: no key means anything else.
+        public static bool Typing => Main != null && Main.Open && (Main._typing != "" || GUIUtility.keyboardControl != 0 || Time.frameCount <= Main._quiet);
+        public string Selected { get; private set; } = ""; public string TypingIn => _typing; // for the test
+        private void Number(Rect r, string key, string text, System.Action<string> take)
+        {
+            bool paint = Event.current.type == EventType.Repaint; if (paint) { _numbers.Add(key); _inList["number " + key] = r.center; }
+            GUI.SetNextControlName(key); string got = GUI.TextField(r, _typing == key ? _typed : text, 16, _field);
+            if (paint && _next == key) { _next = null; GUI.FocusControl(key); }
+            if (GUI.GetNameOfFocusedControl() != key) { if (_typing == key) _typing = ""; return; }
+            if (_typing != key) { _typing = key; _old = text; _select = Time.frameCount + 2; } else if (got != _typed) _select = 0;
+            _typed = got; _take = take; if (paint) _typedIn = new Rect(_list + r.position, r.size);
+            var editor = (TextEditor)GUIUtility.GetStateObject(typeof(TextEditor), GUIUtility.keyboardControl);
+            if (_select > 0) { editor.cursorIndex = got.TakeWhile(c => char.IsDigit(c) || c == '.' || c == '-').Count(); if (editor.cursorIndex == 0) editor.cursorIndex = got.Length; editor.selectIndex = 0; if (Time.frameCount > _select && GUIUtility.hotControl == 0) _select = 0; } // until the button is up again: Unity's field moves its cursor with the mouse
+            if (paint) Selected = editor.SelectedText;
+        }
+        private void Typed(bool take)
+        {
+            string text = _typed; var to = _take; bool other = text != _old; _typing = ""; _select = 0; _take = null; GUIUtility.keyboardControl = 0; _quiet = Time.frameCount + 1;
+            if (take && other) to(text); // left as it was, it isn't rounded to the places one sees
+        }
+        // Before anything else sees the key or the click.
+        private void TypingKeys()
+        {
+            var e = Event.current; if (e.type == EventType.KeyDown && _typing == "" && Time.frameCount <= _quiet) { e.Use(); return; } // the same key comes a second time, as a character
+            if (_typing == "") return;
+            if (e.type == EventType.MouseDown) { if (!_typedIn.Contains(e.mousePosition)) Typed(true); return; }
+            if (e.type != EventType.KeyDown) return;
+            if (e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter || e.character == '\n') { Typed(true); e.Use(); }
+            else if (e.keyCode == KeyCode.Escape) { Typed(false); e.Use(); }
+            else if (e.keyCode == KeyCode.Tab || e.character == '\t')
+            {
+                int i = _numbers.IndexOf(_typing), n = _numbers.Count; Typed(true); e.Use(); if (i >= 0) _next = _show = _numbers[(i + (e.shift ? n - 1 : 1)) % n];
+            }
+        }
+
+        // Single materials that glow: those that gave the most light around the player lately, and those the player changed.
+        private void Things()
+        {
+            if (_listed == null) List();
+            GUILayout.Label("Adjust single glowing objects near you. Swim around to find more.", _small);
+            if (_listed.Count == 0) { GUILayout.Space(6); GUILayout.Label("No glowing objects nearby.", _label); }
+            Setting kind = null;
+            foreach (var o in _listed)
+            {
+                if (o.Kind != kind) { kind = o.Kind; GUILayout.Space(6); GUILayout.Label(kind.Name, _groupStyle, GUILayout.Height(24)); }
+                var r = GUILayoutUtility.GetRect(Wide, RowHeight); string n = o.Material, key = "thing " + n;
+                float normal = GlowStrengths.Normal(n), unit = normal > 0 ? normal : 1, v = GlowStrengths.Of(n) / unit, t = Mathf.Clamp01(Mathf.Pow(v / 10, 1 / 3.32f));
+                if (Add(key, r, by => GlowStrengths.SetOwn(n, 10 * Mathf.Pow(Mathf.Clamp01(t + by * 0.02f), 3.32f) * unit), null, () => GlowStrengths.DropOwn(n))) _help = o.Name + ". Internal name: " + n;
+                GUI.Label(new Rect(r.x, r.y, 265, RowHeight), o.Name, _label);
+                var body = new Rect(r.x + 270, r.y + 1, r.width - 270, 28);
+                if (Event.current.type == EventType.Repaint) _inList[key] = new Vector2(body.x + (body.width - Right) * t, body.center.y);
+                float now = Bar(new Rect(body.x, body.y, body.width - Right, 28), t, Mathf.Pow(normal / unit / 10, 1 / 3.32f)); if (Mathf.Abs(now - t) > 1e-5f) { GlowStrengths.SetOwn(n, 10 * Mathf.Pow(now, 3.32f) * unit); }
+                Number(new Rect(body.xMax - Right + 8, body.y + 3, NumberWide, 22), key, v.ToString("0.00", CultureInfo.InvariantCulture) + "x", text => { if (Setting.Read(text, out float typed)) GlowStrengths.SetOwn(n, Mathf.Clamp(typed, 0, 10) * unit); });
+                if (GlowStrengths.Own.ContainsKey(n) && GUI.Button(new Rect(body.xMax - 56, body.y + 3, 52, 22), "Reset", _smallButton)) GlowStrengths.DropOwn(n);
+            }
+            GUILayout.Space(10);
+            GUILayout.BeginHorizontal();
+            Do("Reset This Page", () => { GlowStrengths.ClearOwn(); }); GUILayout.Space(8); Do("Refresh List", () => _listed = null);
+            GUILayout.EndHorizontal();
+        }
+        private void List()
+        {
+            Look();
+            foreach (string n in GlowStrengths.Own.Keys) if (!_sources.ContainsKey(n)) _sources[n] = new Source { Material = n, Name = Readable(n), Kind = Settings.GlowOther, Seen = -1000 };
+            var order = new List<Setting> { Settings.GlowBase, Settings.GlowVehicle, Settings.GlowPlant, Settings.GlowCreature, Settings.GlowHologram, Settings.GlowOther };
+            _listed = _sources.Values.Where(o => Time.unscaledTime - o.Seen < 60 || GlowStrengths.Own.ContainsKey(o.Material)).OrderBy(o => order.IndexOf(o.Kind)).ThenBy(o => o.Name).ThenBy(o => o.Material, System.StringComparer.Ordinal).ToList();
+        }
+        /// The game's own names look like "Base_interior_01_wallmods_01". Makes that "Interior Wall Panel (1-1)": the numbers stay, or several would be called the same.
+        private static readonly Dictionary<string, string> Words = new Dictionary<string, string>
+        {
+            ["wallmods"] = "Wall Panel", ["ceilingmods"] = "Ceiling Panel", ["floormods"] = "Floor Panel", ["submersible"] = "", ["seamoth"] = "Seamoth", ["exosuit"] = "Prawn Suit", ["precursor"] = "Alien",
+            ["coral"] = "", ["reef"] = "", ["indoor"] = "Interior", ["alpha"] = "", ["mat"] = "", ["generic"] = "", ["opacity"] = "", ["shoker"] = "Shocker", ["tex"] = "", ["base"] = "", ["submarine"] = "", ["starship"] = "Aurora", ["exploded"] = "", ["exterrior"] = "Exterior",
+        };
+        public static string Readable(string material)
+        {
+            var words = new List<string>(); var numbers = new List<string>();
+            foreach (string w in material.Split('_', ' ', '-'))
+            {
+                if (w.Length == 0) continue;
+                if (w.All(char.IsDigit)) { numbers.Add(w.TrimStart('0').Length > 0 ? w.TrimStart('0') : "0"); continue; }
+                string word = Words.TryGetValue(w.ToLowerInvariant(), out var better) ? better : char.ToUpperInvariant(w[0]) + w.Substring(1);
+                if (word.Length > 0) words.Add(word);
+            }
+            if (words.Count == 0) return material.Replace('_', ' ');
+            return string.Join(" ", words) + (numbers.Count > 0 ? " (" + string.Join("-", numbers) + ")" : "");
+        }
+
+        private readonly HashSet<string> _parts = new HashSet<string>(Settings.Parts.Where(p => p != Settings.Speed));
+        private void Presets()
+        {
+            void Keep(string name) { string e = Settings.Save(name); Say(e ?? "Saved: " + Settings.CleanName(name)); if (e == null) { LookPicture.Forget(Settings.CleanName(name)); _looks = null; } }
+            void Load(string p) { Settings.Load(p, _parts); Say(_parts.Count == 0 ? "Nothing to load: all parts are turned off." : (_parts.Count >= Settings.Parts.Length - 1 ? "Loaded: " : "Loaded parts of: ") + p); }
+            Heading("Save Current Settings");
+            GUILayout.BeginHorizontal();
+            _name = GUILayout.TextField(_name, 40, _field, GUILayout.Width(330), GUILayout.Height(28)); GUILayout.Space(8);
+            string clean = Settings.CleanName(_name); var saved = Settings.SavedPresets();
+            bool there = saved.Any(p => p.Equals(clean, System.StringComparison.OrdinalIgnoreCase));
+            Do(there ? "Overwrite" : "Save", () => { Keep(_name); _name = ""; GUIUtility.keyboardControl = 0; }, width: 120, id: "save");
+            GUILayout.EndHorizontal();
+            Heading("Share Presets");
+            GUILayout.BeginHorizontal();
+            Do("Import from Clipboard", () => { string e = Settings.Import(GUIUtility.systemCopyBuffer, out string got); Say(e ?? "Imported: " + got); _looks = null; }, width: 200); GUILayout.Space(8);
+            Do("Export Current Settings", () => Share(null), width: 200);
+            GUILayout.EndHorizontal();
+            GUILayout.Label("Export copies a code to the clipboard. Paste it anywhere to share it.", _small);
+            Heading("Mix Presets");
+            GUILayout.BeginHorizontal();
+            foreach (string part in Settings.Parts) { Do(part, () => { if (!_parts.Remove(part)) _parts.Add(part); }, _parts.Contains(part), 92, "part " + part); GUILayout.Space(3); }
+            GUILayout.EndHorizontal();
+            GUILayout.Label("Loading a preset below only changes the parts that are highlighted. Save the result as your own preset.", _small);
+            Heading("Your Presets");
+            if (saved.Count == 0) GUILayout.Label("None yet.", _label);
+            foreach (string p in saved)
+            {
+                GUILayout.BeginHorizontal();
+                Do(p, () => Load(p), p == Settings.Current, 330); GUILayout.Space(4);
+                Do("Share", () => Share(p), width: 70, id: "share " + p); GUILayout.Space(4);
+                Do("Overwrite", () => Keep(p), width: 100, id: "overwrite " + p); GUILayout.Space(4);
+                Do(_toDelete == p ? "Confirm" : "Delete", () => { if (_toDelete == p) { Settings.Delete(p); LookPicture.Forget(p); _looks = null; _toDelete = ""; Say("Deleted: " + p); } else _toDelete = p; }, width: 80, id: "delete " + p);
+                GUILayout.EndHorizontal(); GUILayout.Space(3);
+            }
+            Heading("Built-in Presets"); int at = 0;
+            foreach (string p in Settings.OwnPresets) { if (at % 4 == 0) GUILayout.BeginHorizontal(); Do(p, () => Load(p), p == Settings.Current, (Wide - 18) / 4); if (++at % 4 == 0) { GUILayout.EndHorizontal(); GUILayout.Space(4); } else GUILayout.Space(6); }
+            if (at % 4 != 0) GUILayout.EndHorizontal();
+            GUILayout.Space(10); Do("Reset All Settings", () => { Settings.Load("Standard"); Say("All settings were reset."); }, help: "Everything back to Standard and the speed level High. What belongs to your screen and graphics card stays.");
+        }
+        private void Share(string preset)
+        {
+            string code = Settings.Export(preset); if (code == null) { Say("The preset could not be read."); return; }
+            GUIUtility.systemCopyBuffer = code; Say("Preset code copied to the clipboard.");
+        }
+    }
+}

@@ -1,0 +1,13 @@
+bin/
+obj/
+sdk/
+*.dll
+*.lib
+*.exe
+*.pdb
+*.log
+__pycache__/
+unity/*/Library/
+unity/*/Temp/
+unity/*/Logs/
+unity/*/Bundles/

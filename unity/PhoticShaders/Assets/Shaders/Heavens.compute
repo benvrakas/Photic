@@ -1,0 +1,214 @@
+// Works out the sky (see Heavens.hlsl): tables for the air, the finished sky by direction, the clouds as seen by the camera, their shadow on the sea,
+// and a round picture of the whole sky for everything that mirrors it.
+#pragma kernel Through
+#pragma kernel Many
+#pragma kernel View
+#pragma kernel Shape
+#pragma kernel Fine
+#pragma kernel March
+#pragma kernel Blend
+#pragma kernel Dome
+#pragma kernel Shadow
+#pragma kernel Sums
+#include "Heavens.hlsl"
+RWTexture2D<float4> _Out; RWTexture2D<float> _OutOne; RWTexture3D<float4> _OutDeep; RWStructuredBuffer<float4> _OutSums;
+float4 _OutSize;                             // of the picture being made
+
+// ---- The air ----
+[numthreads(8, 8, 1)]
+void Through(uint3 id : SV_DispatchThreadID)
+{
+    float2 uv = id.xy / float2(255, 63); float out_ = sqrt((Top - Ground) * (Top + Ground)), rho = uv.y * out_, r = sqrt(rho * rho + Ground * Ground), h = rho * rho / (r + Ground), least = Top - r;
+    float d = least + uv.x * (rho + out_ - least), mu = d < 1e-3 ? 1 : clamp((out_ * out_ - rho * rho - d * d) / (2 * r * d), -1, 1); float3 sum = 0; const int steps = 48;
+    for (int i = 0; i < steps; i++) { float t = (i + 0.5) / steps * d, z; float3 c, l; Air(max(0, sqrt(r * r + t * t + 2 * r * t * mu) - Ground), c, z, l); sum += l; }
+    _Out[id.xy] = float4(exp(-sum * d / steps), 1);
+}
+
+float Height(float h, float mu, float t) { float r = Ground + h; return (h * (2 * Ground + h) + t * t + 2 * r * t * mu) / (sqrt(max(r * r + t * t + 2 * r * t * mu, 1)) + Ground); } // exact near the ground, where r - Ground is not
+// Light that has been scattered more than once, taken as even from all sides.
+[numthreads(8, 8, 1)]
+void Many(uint3 id : SV_DispatchThreadID)
+{
+    float mu = id.x / 31.0 * 2 - 1, h = max(id.y / 31.0 * 100, 0.005); float3 sun = float3(sqrt(1 - mu * mu), mu, 0), light = 0, back = 0; const int dirs = 64, steps = 20;
+    for (int n = 0; n < dirs; n++)
+    {
+        float y = 1 - (2 * n + 1) / (float)dirs, a = n * 2.39996323, s = sqrt(1 - y * y); float3 d = float3(cos(a) * s, y, sin(a) * s), left = 1;
+        bool falls = Falls(h, y); float end = falls ? ToGround(h, y) : ToTop(h, y), dt = end / steps;
+        for (int i = 0; i < steps; i++)
+        {
+            float t = (i + 0.3) * dt, at = Height(h, y, t), z; float3 c, l; Air(at, c, z, l); float m = (dot(float3(0, Ground + h, 0) + d * t, sun)) / (Ground + at);
+            float3 gone = exp(-l * dt), part = (1 - gone) / max(l, 1e-7), scatter = c + z; light += left * scatter * part * LightLeft(at, m) / (4 * SKYPI); back += left * scatter * part; left *= gone;
+        }
+        if (falls) { float3 p = float3(0, Ground + h, 0) + d * end; float m = dot(normalize(p), sun); light += left * LightLeft(0, m) * saturate(m) * 0.1 / SKYPI; }
+    }
+    light /= dirs; back /= dirs; _Out[id.xy] = float4(light / (1 - min(back, 0.95)), 1);
+}
+float4 _CloudLook; // brightness of the clouds, light from the sky on them, how much stronger the colours of a low sun are
+float3 Vivid(float3 c) { return max(lerp(dot(c, float3(0.3, 0.55, 0.15)), c, 1 + _CloudLook.z), 0); }
+float3 ManyAt(float h, float mu) { return _SkyMany.SampleLevel(sky_linear_clamp_sampler, (float2(mu * 0.5 + 0.5, h / 100) * 31 + 0.5) / 32, 0).rgb; }
+
+float3 Lit(float3 d, float3 to, float h, float t, float at, float3 clear, float haze)
+{
+    float m = clamp((dot(d, to) * t + (Ground + h) * to.y) / (Ground + at), -1, 1), c = dot(d, to);
+    return LightLeft(at, m) * (clear * (3 / (16 * SKYPI) * (1 + c * c)) + haze * Hg(0.8, c)) + ManyAt(at, m) * (clear + haze);
+}
+[numthreads(8, 8, 1)]
+void View(uint3 id : SV_DispatchThreadID)
+{
+    float v = (id.y + 0.5) / 128, a = id.x / 256.0 * 2 * SKYPI, s = (v - 0.5) * 2, e = SkyEdge() + (s < 0 ? -1 : 1) * s * s * SKYPI / 2, h = _SkyAir.w, y = sin(e); float3 d = float3(cos(a) * cos(e), y, sin(a) * cos(e));
+    bool falls = v < 0.5; float end = falls ? ToGround(h, min(y, sin(SkyEdge()) - 1e-5)) : ToTop(h, y), last = 0; float3 light = 0, left = 1; const int steps = 40;
+    for (int i = 0; i < steps; i++)
+    {
+        float k = (i + 1.0) / steps, t1 = end * k * k, dt = t1 - last, t = last + dt * 0.4, at = Height(h, y, t), z; last = t1;
+        float3 c, l; Air(at, c, z, l); float3 gone = exp(-l * dt), part = left * (1 - gone) / max(l, 1e-7);
+        light += part * (Lit(d, _SkySun.xyz, h, t, at, c, z) * _SkySunPower.rgb + Lit(d, _SkyMoon.xyz, h, t, at, c, z) * _SkyMoonPower.rgb); left *= gone;
+    }
+    if (falls) light += left * 0.05 / SKYPI * (LightLeft(0, _SkySun.y) * saturate(_SkySun.y) * _SkySunPower.rgb + LightLeft(0, _SkyMoon.y) * saturate(_SkyMoon.y) * _SkyMoonPower.rgb);
+    light = Vivid(light); light += _SkyGlow.rgb * (0.5 + 0.5 / (max(y, 0) + 0.35)); // the night sky is never quite black, least of all near the horizon
+    float gray = smoothstep(0.75, 1.05, _CloudLayer.z) * 0.8; light = lerp(light, dot(light, float3(0.25, 0.65, 0.1)) * float3(0.52, 0.55, 0.6), gray); // under a closed cover the air below it gets only their light
+    _Out[id.xy] = float4(light, 1);
+}
+
+// ---- The clouds' shape: made once, repeats without a seam ----
+uint3 Mix(uint3 v) { v = v * 1664525u + 1013904223u; v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y; v ^= v >> 16; v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y; return v; }
+float3 Chance(int3 c, int each) { c = ((c % each) + each) % each; return Mix(uint3(c) + uint(each) * 7919u) * (1 / 4294967296.0); }
+float Bubbles(float3 p, int each) // 1 in the middle of a cell, 0 at its edges
+{
+    p *= each; int3 c = floor(p); float3 f = p - c; float least = 1;
+    for (int z = -1; z < 2; z++) for (int y = -1; y < 2; y++) for (int x = -1; x < 2; x++) { float3 o = int3(x, y, z) + Chance(c + int3(x, y, z), each) - f; least = min(least, dot(o, o)); }
+    return 1 - sqrt(least);
+}
+float Slopes(float3 p, int each) // -1 to 1, without steps
+{
+    p *= each; int3 c = floor(p); float3 f = p - c, u = f * f * f * (f * (f * 6 - 15) + 10); float v[8];
+    [unroll] for (int i = 0; i < 8; i++) { int3 o = int3(i & 1, (i >> 1) & 1, i >> 2); v[i] = dot(normalize(Chance(c + o, each) * 2 - 1 + 1e-5), f - o); }
+    return lerp(lerp(lerp(v[0], v[1], u.x), lerp(v[2], v[3], u.x), u.y), lerp(lerp(v[4], v[5], u.x), lerp(v[6], v[7], u.x), u.y), u.z);
+}
+float SlopeSum(float3 p, int each, int n) { float s = 0, a = 1, all = 0; for (int i = 0; i < n; i++) { s += a * Slopes(p, each); all += a; a *= 0.55; each *= 2; } return s / all; }
+[numthreads(8, 8, 8)]
+void Shape(uint3 id : SV_DispatchThreadID)
+{
+    float3 p = (id + 0.5) / 128; float billow = Bubbles(p, 4) * 0.625 + Bubbles(p, 8) * 0.25 + Bubbles(p, 16) * 0.125, small = Bubbles(p, 9) * 0.6 + Bubbles(p, 18) * 0.28 + Bubbles(p, 34) * 0.12;
+    float flow = saturate(SlopeSum(p, 4, 5) * 1.1 + 0.5), both = saturate((flow - (1 - billow)) / max(billow, 0.01)) * 0.65 + billow * 0.35;
+    _OutDeep[id] = float4(saturate((both - (1 - small) * 0.3) / 0.7 * 1.25), saturate(SlopeSum(p + 0.31, 3, 6) * 1.25 + 0.5), 0, 1);
+}
+[numthreads(4, 4, 4)]
+void Fine(uint3 id : SV_DispatchThreadID)
+{
+    float3 p = (id + 0.5) / 64; _OutDeep[id] = float4(saturate(Bubbles(p, 4) * 0.55 + Bubbles(p, 9) * 0.3 + Bubbles(p, 17) * 0.15), 0, 0, 1);
+}
+
+// ---- Light in the clouds ----
+float4 _FlashDir, _FlashColor;               // a flash behind the clouds, for story events
+float4 _FlashAt;                              // lightning inside the clouds: where, in kilometres like the eye; w = 1: this instead of a direction
+// Light from a flash inside the clouds, dimmed by the cloud on its way: shows their shape.
+float3 Flash(float3 x, float3 d)
+{
+    if (_FlashAt.w <= 0) return _FlashColor.rgb * pow(saturate(dot(d, _FlashDir.xyz)), _FlashDir.w);
+    float3 way = _FlashAt.xyz - x; float dd = dot(way, way), deep = 0; if (dd > 100) return 0; float len = sqrt(dd);
+    [unroll] for (int i = 0; i < 5; i++) { float a = (i + 0.4) / 5; a *= a; float b = (i + 1) / 5.0, e = i / 5.0; deep += Cloud(x + way * a, i < 2) * (b * b - e * e) * len; }
+    deep *= 42 * _CloudLayer.w; return _FlashColor.rgb * (0.3 * (exp(-deep * 0.22) + 0.35 * exp(-deep * 0.035)) / (dd + 0.12) * (1 - dd / 100));
+}
+float Shell(float h, float mu, float at) { float r = Ground + h, b = r * mu, k = (at - h) * (2 * Ground + at + h); return k / (b + sqrt(max(b * b + k, 0))); } // way up to a height, from below it
+// Clouds along a view. first: metres to them.
+float4 Clouds(float3 eye, float3 d, float shift, int steps, int lights, bool fine, out float first)
+{
+    first = 1e6; float edge = SkyEdge(); if (d.y < edge * 0.5) return float4(0, 0, 0, 1);
+    float h = _SkyAir.w, from = Shell(h, d.y, _CloudLayer.x), to = Shell(h, d.y, _CloudLayer.x + _CloudLayer.y), left = 1; float3 light = 0; to = min(to, from + 26);
+    float3 sky = SkyAt(d), sun = _SkySun.xyz, moon = _SkyMoon.xyz; float cs = dot(d, sun), cm = dot(d, moon), far = 1 - smoothstep(70, 130, from);
+    float3 above = 0; [unroll] for (int a = 0; a < 4; a++) above += SkyAt(normalize(float3(a == 0 ? 1 : a == 1 ? -1 : 0, 0.75, a == 2 ? 1 : a == 3 ? -1 : 0))) * 0.25;
+    float3 below = SkyAt(normalize(float3(d.x, -0.12, d.z))) * 0.5 + above * 0.12;
+    // Light from the sun, scattered once and many times over: every further round goes deeper and straighter on less (Wrenninge).
+    float3 s0, m0; [unroll] for (int o = 0; o < 3; o++) { float g = pow(0.5, o); s0[o] = lerp(Hg(-0.2 * g, cs), Hg(0.8 * g, cs), 0.65); m0[o] = lerp(Hg(-0.2 * g, cm), Hg(0.8 * g, cm), 0.65); }
+    if (far > 0 && _CloudLayer.z > 0)
+    {
+        const float loss = 42 * _CloudLayer.w; float dt = (to - from) / steps, sumT = 0, sumW = 0; bool night = _SkySunPower.a < 0.5; float3 way = night ? moon : sun; if (way.y < 0.02) way = normalize(float3(way.x, 0.02, way.z));
+        for (int i = 0; i < steps && left > 0.01; i++)
+        {
+            float t = from + (i + shift) * dt, y = Height(h, d.y, t); float3 x = float3(eye.x + d.x * t, y, eye.z + d.z * t); float thick = Cloud(x, fine); if (thick <= 0) continue;
+            float deep = 0, last = 0; [loop] for (int j = 0; j < lights; j++) { float s = 0.045 * pow(2.1, j), mid = (last + s) * 0.5; deep += Cloud(x + way * mid, fine && j < 3) * (s - last); last = s; }
+            deep *= loss; float up = saturate((y - _CloudLayer.x) / _CloudLayer.y); float3 depth3 = float3(1, 0.32, 0.09), part = float3(1.25, 0.8, 0.5) * exp(-deep * depth3);
+            float3 power = night ? LightLeft(y, moon.y) * _SkyMoonPower.rgb * dot(m0, part) : LightLeft(y, sun.y) * _SkySunPower.rgb * dot(s0, part);
+            power += (night ? LightLeft(y, moon.y) * _SkyMoonPower.rgb : LightLeft(y, sun.y) * _SkySunPower.rgb) * (0.032 * exp(-deep * 0.012)); // what has lost all direction reaches the far side of the thickest cloud
+            power = Vivid(power); float crust = 1 - 0.55 * exp(-thick * loss * 0.12);                                  // thin parts have had less light scattered into them
+            float3 got = power * crust + lerp(below, above, up * 0.75 + 0.25) * (_CloudLook.y * lerp(0.55, 1, up));
+            if (_FlashColor.a > 0) got += Flash(x, d);
+            float gone = exp(-thick * loss * dt), took = left * (1 - gone); light += got * took; sumT += t * took; sumW += took; left *= gone;
+        }
+        if (sumW > 1e-4)
+        {
+            float t = sumT / sumW, y = max(Height(h, d.y, t * 0.5), 0), z; first = t * 1000; float3 c, l; Air(y, c, z, l); float3 clear = exp(-l * t); left = left < 0.02 ? 0 : left;
+            light = (light * _CloudLook.x * clear + sky * (1 - clear) * (1 - left)) * far; left = lerp(1, left, far);
+        }
+    }
+    // Thin ice cloud, high above.
+    if (_CloudWind.w > 0 && left > 0.01)
+    {
+        float t = Shell(h, d.y, 9.5); float2 x = float2(eye.x + d.x * t, eye.z + d.z * t) + _CloudWind.xy * 2.3, w = float2(x.x * 0.8 - x.y * 0.6, x.x * 0.6 + x.y * 0.8);
+        float a = _CloudShape.SampleLevel(sky_linear_repeat_sampler, float3(w / float2(90, 34), 0.4), 0).g, b = _CloudShape.SampleLevel(sky_linear_repeat_sampler, float3(w / float2(31, 7) + a * 0.35, 0.8), 0).g, k = _CloudShape.SampleLevel(sky_linear_repeat_sampler, float3(w / float2(9, 2.3) + b * 0.2, 0.2), 0).g;
+        float thin = saturate((a * 0.55 + b * 0.45 - 0.62 + _CloudWind.w * 0.17) * 3.2) * (0.35 + 0.9 * k) * _CloudWind.w; thin = 1 - exp(-thin * 0.5 * min(1 / max(d.y, 0.05), 5)); float y = max(Height(h, d.y, t * 0.5), 0), z; float3 c, l; Air(y, c, z, l); float3 clear = exp(-l * t);
+        float3 got = (Vivid(LightLeft(9.5, sun.y) * _SkySunPower.rgb) * (lerp(0.09, Hg(0.75, cs), 0.45)) + LightLeft(9.5, moon.y) * _SkyMoonPower.rgb * lerp(0.09, Hg(0.75, cm), 0.45) + above * 0.35) * _CloudLook.x;
+        if (_FlashColor.a > 0 && _FlashAt.w <= 0) got += _FlashColor.rgb * pow(saturate(dot(d, _FlashDir.xyz)), _FlashDir.w) * 0.5;
+        thin *= 1 - smoothstep(110, 260, t); light += left * thin * (got * clear + sky * (1 - clear)); left *= 1 - thin; if (first > 5e5 && thin > 0.02) first = t * 1000;
+    }
+    return float4(light, left);
+}
+
+// ---- As the camera sees them ----
+float4 _Eye, _Corner, _Right, _Down, _OldX, _OldY, _OldZ, _OldEye; // eye in kilometres; the last frame's camera
+float4 _Turn;                                // which pixel of each block of four, a number that changes every frame, 1 = there is a last picture
+Texture2D<float4> _Now, _Old; RWTexture2D<float> _OutFar; Texture2D<float> _Far;
+float Grain(float2 p) { return frac(52.9829189 * frac(dot(p + _Turn.z * 5.588238, float2(0.06711056, 0.00583715)))); }
+float3 Ray(float2 uv) { return normalize(_Corner.xyz + _Right.xyz * uv.x + _Down.xyz * uv.y); }
+[numthreads(8, 8, 1)]
+void March(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= (uint2)_OutSize.xy)) return; float first; float2 uv = (id.xy * 2 + _Turn.xy + 0.5) / (_OutSize.xy * 2);
+    float4 c = Clouds(_Eye.xyz, Ray(uv), Grain(id.xy), 72, 6, true, first); if (any(isnan(c)) || any(isinf(c))) c = float4(0, 0, 0, 1); _Out[id.xy] = c; _OutFar[id.xy] = first;
+}
+// Each frame marches one pixel in four. The rest comes from the last picture, moved to where it is now.
+[numthreads(8, 8, 1)]
+void Blend(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= (uint2)_OutSize.xy)) return; float2 uv = (id.xy + 0.5) / _OutSize.xy; int2 low = id.xy / 2, last = int2(_OutSize.xy) / 2 - 1; bool mine = all((id.xy & 1) == (uint2)_Turn.xy);
+    float4 lo = 1e9, hi = -1e9, mean = 0; float far = 1e6; [unroll] for (int y = -1; y < 2; y++) [unroll] for (int x = -1; x < 2; x++) { int2 q = clamp(low + int2(x, y), 0, last); float4 c = _Now[q]; lo = min(lo, c); hi = max(hi, c); mean += c / 9; far = min(far, _Far[q]); }
+    float4 now = mine ? _Now[min(low, last)] : _Now.SampleLevel(sky_linear_clamp_sampler, uv + (0.5 - _Turn.xy) / _OutSize.xy, 0), was = now; bool have = _Turn.w > 0;
+    if (have)
+    {
+        float3 p = Ray(uv) * min(far, 2e5) + _OldEye.xyz; float z = dot(p, _OldZ.xyz); float2 at = float2(dot(p, _OldX.xyz), dot(p, _OldY.xyz)) / max(z, 1) + float2(_OldX.w, _OldY.w); have = z > 1 && all(at > 0) && all(at < 1);
+        if (have) { was = _Old.SampleLevel(sky_linear_clamp_sampler, at, 0); float4 slack = (hi - lo) * 0.35 + 0.004; was = clamp(was, lo - slack, hi + slack); }
+    }
+    float4 c = have ? lerp(was, now, mine ? 0.22 : 0.02) : now; c.a = saturate(c.a); _Out[id.xy] = any(isnan(c)) ? float4(0, 0, 0, 1) : max(c, 0);
+}
+
+// ---- The whole sky as a round picture ----
+// The same layout as the game's own: the middle is straight up, and the horizon a circle. A part of it is made each frame.
+float4 _DomePart;                            // corner of the part, share of the new
+Texture2D<float4> _DomeOld;
+[numthreads(8, 8, 1)]
+void Dome(uint3 id : SV_DispatchThreadID)
+{
+    uint2 at = id.xy + (uint2)_DomePart.xy; float2 p = ((at + 0.5) / _OutSize.xy - 0.5) / 0.454546; float r2 = dot(p, p); if (r2 > 1.44) { _Out[at] = 0; return; } if (r2 > 0.9995) { p *= sqrt(0.9995 / r2); r2 = 0.9995; }
+    float y = (1 - r2) / (1 + r2), first; float3 d = float3(p.x * (1 + y), y, p.y * (1 + y)), c = SkyAt(d); float4 globe = Planet(d, 0.004); c += LightLeft(_SkyAir.w, y) * globe.rgb;
+    float4 cloud = Clouds(_Eye.xyz, d, Grain(at), 32, 4, false, first); c = c * cloud.a + cloud.rgb; if (any(isnan(c)) || any(isinf(c))) c = 0;
+    _Out[at] = float4(lerp(_DomeOld[at].rgb, c, _DomePart.z), 1);
+}
+
+// ---- Shadows of the clouds ----
+float4 _ShadeWay;                            // towards the light that casts them
+[numthreads(8, 8, 1)]
+void Shadow(uint3 id : SV_DispatchThreadID)
+{
+    float2 at = (_CloudShadowAt.xy + ((id.xy + 0.5) / _OutSize.xy - 0.5) / _CloudShadowAt.z) / 1000; float3 w = _ShadeWay.xyz; w.y = max(w.y, 0.12); float sum = 0; const int steps = 12; float dt = _CloudLayer.y / w.y / steps;
+    for (int i = 0; i < steps; i++) { float t = _CloudLayer.x / w.y + (i + 0.5) * dt; sum += Cloud(float3(at.x + w.x * t, w.y * t, at.y + w.z * t), false) * dt; }
+    sum *= 42 * _CloudLayer.w; _OutOne[id.xy] = 0.82 * exp(-sum * 0.45) + 0.18 * exp(-sum * 0.03); // clouds pass on much of what they scatter
+}
+
+// Averages, read back by the mod: 0 = light of the whole sky without the sun, 1 = near the horizon, 2 = share of the sun at the camera, 3 = share of the sky without cloud.
+[numthreads(1, 1, 1)]
+void Sums(uint3 id : SV_DispatchThreadID)
+{
+    float3 all = 0, low = 0; float n = 0; const int m = 128; for (int i = 0; i < m; i++) { float y = (i + 0.5) / m, a = i * 2.39996323, s = sqrt(1 - y * y); float2 uv = float2(cos(a), sin(a)) * s / (1 + y) * 0.454546 + 0.5; all += _DomeOld.SampleLevel(sky_linear_clamp_sampler, uv, 0).rgb * 2 * y / m; }
+    for (int j = 0; j < 32; j++) { float a = j * SKYPI / 16; low += SkyAt(normalize(float3(cos(a), 0.03, sin(a)))) / 32; }
+    _OutSums[0] = float4(all, 1); _OutSums[1] = float4(low, 1); _OutSums[2] = CloudShade(_Eye.xyz * 1000); _OutSums[3] = float4(LightLeft(_SkyAir.w, _SkySun.y), 1);
+}

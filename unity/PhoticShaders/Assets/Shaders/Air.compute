@@ -1,0 +1,103 @@
+// For the fog above water (Air.hlsl): where sun and moon get to, in a coarse grid shaped like the view, from 2 m to 4 km; and the mist seen from above.
+// Fill looks at another point of each cell every frame and blends that with the frames before. Sum adds it up from the eye outwards. Glow does the light of lamps, which needs no blending. Banks and Wisps draw the two maps of the mist.
+#pragma kernel Fill
+#pragma kernel Sum
+#pragma kernel Glow
+#pragma kernel Banks
+#pragma kernel Wisps
+#define AIR_GRID
+#include "Heavens.hlsl"
+#include "Air.hlsl"
+RWTexture3D<float> _Cells; RWTexture3D<float4> _Out; Texture3D<float> _Old, _Now; RWTexture2D<float2> _BanksOut; RWTexture2D<float> _WispsOut; StructuredBuffer<float> _AirShade;
+float4 _AirSize;                               // cells, w = share of the new; 1 = nothing to blend with
+float4 _AirCorner, _AirRight, _AirDown, _AirEye, _AirJitter; // jitter.w: 1 = the maps of shadows can be used
+float4 _AirOldEye, _AirOldX, _AirOldY, _AirOldZ;
+float4 _AirU, _AirV, _AirW, _AirMap;           // see air.hlsl; metres per point of both maps, points per side
+float4 _AirMid;                                // middle of both maps, in their points
+float4 _AirWind;                               // metres the whole layer has drifted (x, z), seconds of game time, how uneven it is
+struct Shine { float3 at; float range; float3 color; float outer; float3 dir; float inner; }; StructuredBuffer<Shine> _AirLamps; uint _AirLampCount;
+
+// ---- Shape of the mist ----
+float Hash(int3 p) { uint3 q = uint3(p) * uint3(1597334673u, 3812015801u, 2798796415u); uint n = (q.x ^ q.y ^ q.z) * 1597334673u; n ^= n >> 15; n *= 2246822519u; n ^= n >> 13; return (n & 0xffffff) / 16777215.0; }
+float Noise(float3 x)
+{
+    int3 i = floor(x); float3 f = x - i; f = f * f * f * (f * (f * 6 - 15) + 10); const int2 o = int2(0, 1);
+    return lerp(lerp(lerp(Hash(i), Hash(i + o.yxx), f.x), lerp(Hash(i + o.xyx), Hash(i + o.yyx), f.x), f.y), lerp(lerp(Hash(i + o.xxy), Hash(i + o.yxy), f.x), lerp(Hash(i + o.xyy), Hash(i + o.yyy), f.x), f.y), f.z);
+}
+// The place in the wind's own directions: along it, across it.
+float2 InWind(float2 p) { const float2 wind = float2(0.765, 0.644); p += _AirWind.xy; return float2(dot(p, wind), dot(p, float2(-wind.y, wind.x))); }
+// Banks and gaps of about a kilometre, then smaller ones down to 30 m, all drawn out along the wind. In time each of them only forms and fades where it is.
+[numthreads(8, 8, 1)]
+void Banks(uint3 id : SV_DispatchThreadID)
+{
+    float2 w = InWind(_AirBanksAt.xy + (id.xy + 0.5) * 8); float t = _AirWind.z;
+    float a = Noise(float3(w / float2(1300, 600), t / 200)); w += (a - 0.5) * float2(160, 220);
+    float b = Noise(float3(dot(w, float2(0.97, 0.24)) / 420, dot(w, float2(-0.24, 0.97)) / 190, t / 110 + 40)); w += (b - 0.5) * 60;
+    float c = Noise(float3(dot(w, float2(0.95, -0.3)) / 130, dot(w, float2(0.3, 0.95)) / 65, t / 60 + 80)), d = Noise(float3(dot(w, float2(0.9, 0.43)) / 46, dot(w, float2(-0.43, 0.9)) / 27, t / 40 + 20));
+    float much = smoothstep(0.51, 0.63, a * 0.27 + b * 0.38 + c * 0.23 + d * 0.12), tall = 2 + 16 * clamp(0.15 + much * (0.1 + 0.5 * b + 1.5 * (c * 0.6 + d * 0.4 - 0.35)), 0.03, 1.6);
+    _BanksOut[id.xy] = float2(max(0, lerp(1, lerp(0.12, 3.5, much), _AirWind.w)), clamp(lerp(10, tall, _AirWind.w), 1, 30) * (_AirHaze.w / 9));
+}
+// Smoke that rises from the water in streaks, 3 to 30 m wide.
+[numthreads(8, 8, 1)]
+void Wisps(uint3 id : SV_DispatchThreadID)
+{
+    float2 w = InWind(_AirWispsAt.xy + id.xy + 0.5); float t = _AirWind.z; w += (Noise(float3(w / float2(60, 35), t / 60)) - 0.5) * 30;
+    float s = 1 - abs(2 * Noise(float3(w / float2(26, 7), t / 9)) - 1), s2 = 1 - abs(2 * Noise(float3(w.yx / float2(3.1, 9), t / 5 + 7)) - 1); _WispsOut[id.xy] = (2.6 * s * s * (0.35 + 0.65 * s2) - 0.75) * _AirWind.w;
+}
+
+// ---- Light ----
+float Open(float3 p, int l, out float sure)
+{
+    float metre = l ? _AirMap.y : _AirMap.x; int n = (int)_AirMap.z; float2 q = float2(dot(p, _AirU.xyz), dot(p, _AirV.xyz)) / metre - 0.5, mid = l ? _AirMid.zw : _AirMid.xy, off = abs(q - mid) / (n * 0.5); sure = saturate((1 - max(off.x, off.y)) * 8); if (sure <= 0) return 1;
+    int2 c = floor(q); float2 f = q - c; float up = dot(p, _AirW.xyz); uint2 a = uint2(c) & (n - 1), b = uint2(c + 1) & (n - 1); uint at = l * n * n;
+    float4 s = float4(_AirShade[at + a.x + a.y * n], _AirShade[at + b.x + a.y * n], _AirShade[at + a.x + b.y * n], _AirShade[at + b.x + b.y * n]); s = saturate((up - s) / (metre * 2) + 1);
+    return lerp(lerp(s.x, s.y, f.x), lerp(s.z, s.w, f.x), f.y);
+}
+float Lit(float3 p)
+{
+    if (_AirJitter.w <= 0) return 1; float s0, s1, v1 = Open(p, 1, s1), v0 = 1; if (s1 < 1) { v0 = Open(p, 0, s0); v0 = lerp(1, v0, s0); } return lerp(v0, v1, s1);
+}
+float3 Ray(float2 at) { return _AirCorner.xyz + _AirRight.xyz * at.x + _AirDown.xyz * at.y; }
+
+[numthreads(4, 4, 4)]
+void Fill(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id >= (uint3)_AirSize.xyz)) return; float3 at = (id + float3(0.5, 0.5, 0) + float3(_AirJitter.xy, _AirJitter.z)) / _AirSize.xyz; const float sea = _AirLook.w;
+    float z = _AirOn.y * exp(_AirOn.z * at.z); float3 ray = Ray(at.xy), p = _AirEye.xyz + ray * z; p.y = max(p.y, sea); float h = p.y - sea;
+    float3 way = _AirW.xyz; float now = CloudShade(p - way * (h / max(way.y, 0.12))) * Lit(p);
+    if (_AirSize.w < 1)
+    {
+        // The last frame's value at the middle of this cell.
+        float3 mid = (id + 0.5) / _AirSize.xyz, q = Ray(mid.xy) * (_AirOn.y * exp(_AirOn.z * mid.z)) + _AirOldEye.xyz; float far = dot(q, _AirOldZ.xyz);
+        if (far > 0.5) { float3 was = float3(float2(dot(q, _AirOldX.xyz), dot(q, _AirOldY.xyz)) / far + float2(_AirOldX.w, _AirOldY.w), log(far / _AirOn.y) / _AirOn.z); if (all(was.xy > 0) && all(was.xy < 1) && was.z < 1) now = lerp(_Old.SampleLevel(sky_linear_clamp_sampler, was, 0), now, _AirSize.w); }
+    }
+    _Cells[id] = now;
+}
+[numthreads(8, 8, 1)]
+void Sum(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= (uint2)_AirSize.xy)) return; float3 ray = Ray((id.xy + 0.5) / _AirSize.xy); float len = length(ray), step = exp(_AirOn.z / _AirSize.z), z = _AirOn.y, eye = _AirMore.x, wasM = 0, wasH = 0, left = 1; float2 sum = 0;
+    for (uint k = 0; k < (uint)_AirSize.z; k++)
+    {
+        z *= step; float c = _Now[uint3(id.xy, k)]; float m = Layer(ray.y * z, len * z, eye, _AirHaze.w), h = Layer(ray.y * z, len * z, eye, _AirHaze.y), dm = max(m - wasM, 1e-9), dh = max(h - wasH, 1e-9); wasM = m; wasH = h;
+        float took = dh * _AirHaze.x + dm * _AirHaze.z + 1e-12; sum += float2(c * took * left, took * left); left *= exp(-took); _Out[uint3(id.xy, k)] = sum.x / sum.y;
+    }
+}
+// Lamps: along each ray the light is summed exactly within every slice, so that small lamps far away do not fall between two slices.
+[numthreads(8, 8, 1)]
+void Glow(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= (uint2)_AirSize.xy)) return; float3 ray = Ray((id.xy + 0.5) / _AirSize.xy); float len = length(ray), step = exp(_AirOn.z / _AirSize.z), a = 0, z = _AirOn.y; float3 d = ray / len, sum = 0;
+    for (uint k = 0; k < (uint)_AirSize.z; k++)
+    {
+        z *= step; float e = z * len;
+        [loop] for (uint i = 0; i < _AirLampCount; i++)
+        {
+            Shine l = _AirLamps[i]; float3 to = l.at - _AirEye.xyz; float mid = dot(to, d), rr = l.range * l.range, off = dot(to, to) - mid * mid; if (off >= rr) continue;
+            float half_ = sqrt(rr - off), s0 = max(a, mid - half_), s1 = min(e, mid + half_); if (s1 <= s0) continue; float s = (s0 + s1) * 0.5; float3 p = _AirEye.xyz + d * s, back = l.at - p; if (p.y < _AirLook.w) continue; float dd = dot(back, back), far = sqrt(dd) + 1e-4;
+            float cone = l.outer < -1.5 ? 1 : smoothstep(l.outer, l.inner, dot(-back / far, l.dir)); if (cone <= 0) continue; float soft = rr / 25, c = sqrt(soft + off), h = p.y - _AirLook.w;
+            sum += l.color * (soft / c * (atan((s1 - mid) / c) - atan((s0 - mid) / c)) * cone * saturate(1 - dd / rr) * lerp(0.25, 3.14 * Hg(0.6, dot(d, back / far)), 0.5) * (_AirHaze.x + _AirRain.x + 0.004 + _AirHaze.z * exp(-h / _AirHaze.w)) * exp(-(_AirHaze.x + _AirRain.x + _AirHaze.z * exp(-h / _AirHaze.w)) * s));
+        }
+        a = e; _Out[uint3(id.xy, k)] = float4(sum, 0);
+    }
+}

@@ -1,0 +1,69 @@
+// Replaces the game's FFT512x512, which has no DirectX 12 version. One radix-8 step per dispatch.
+#pragma kernel Radix008A_CS
+#pragma kernel Radix008A_CS2
+
+StructuredBuffer<float2> g_SrcData;
+RWStructuredBuffer<float2> g_DstData;
+uint thread_count, ostride, istride, pstride;
+float phase_base;
+
+float2 Mul(float2 a, float2 b) { return float2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
+float2 MinusI(float2 a) { return float2(a.y, -a.x); }
+
+void DFT4(float2 a, float2 b, float2 c, float2 d, out float2 o0, out float2 o1, out float2 o2, out float2 o3)
+{
+    float2 s = a + c, t = a - c, u = b + d, v = MinusI(b - d);
+    o0 = s + u; o1 = t + v; o2 = s - u; o3 = t - v;
+}
+
+void DFT8(inout float2 x[8])
+{
+    const float r = 0.70710678118;
+    float2 e0, e1, e2, e3, o0, o1, o2, o3;
+    DFT4(x[0], x[2], x[4], x[6], e0, e1, e2, e3);
+    DFT4(x[1], x[3], x[5], x[7], o0, o1, o2, o3);
+    o1 = Mul(o1, float2(r, -r));
+    o2 = MinusI(o2);
+    o3 = Mul(o3, float2(-r, -r));
+    x[0] = e0 + o0; x[1] = e1 + o1; x[2] = e2 + o2; x[3] = e3 + o3;
+    x[4] = e0 - o0; x[5] = e1 - o1; x[6] = e2 - o2; x[7] = e3 - o3;
+}
+
+void Store(uint id, float2 x[8])
+{
+    uint m = id & (ostride - 1);
+    uint at = ((id - m) << 3) + m;
+    [unroll] for (uint i = 0; i < 8; i++) g_DstData[at + i * ostride] = x[i];
+}
+
+[numthreads(128, 1, 1)]
+void Radix008A_CS(uint3 tid : SV_DispatchThreadID)
+{
+    uint id = tid.x;
+    if (id >= thread_count) return;
+    uint m = id & (istride - 1);
+    uint at = ((id - m) << 3) + m;
+    float2 x[8];
+    uint i;
+    [unroll] for (i = 0; i < 8; i++) x[i] = g_SrcData[at + i * istride];
+    DFT8(x);
+    float phase = phase_base * (float)(id & (istride - pstride));
+    [unroll] for (i = 1; i < 8; i++)
+    {
+        float s, c;
+        sincos(phase * i, s, c);
+        x[i] = Mul(x[i], float2(c, s));
+    }
+    Store(id, x);
+}
+
+[numthreads(128, 1, 1)]
+void Radix008A_CS2(uint3 tid : SV_DispatchThreadID)
+{
+    uint id = tid.x;
+    if (id >= thread_count) return;
+    float2 x[8];
+    [unroll] for (uint i = 0; i < 8; i++) x[i] = g_SrcData[(id << 3) + i];
+    DFT8(x);
+    Store(id, x);
+}

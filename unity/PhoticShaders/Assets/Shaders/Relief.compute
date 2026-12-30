@@ -1,0 +1,23 @@
+// Works out how high every point of a ground texture is, from its bump map: the bump map holds the slopes, and this finds the heights that have them.
+// From coarse to fine: each size starts with the result of the one before and is then smoothed until its slopes fit. Starting at 8 points leaves out hills
+// as wide as the whole texture, which bump maps only have by accident. The heights are in widths of the texture, 0 = the middle.
+#pragma kernel Rise
+#pragma kernel Fit
+#pragma kernel Weigh
+#pragma kernel Keep
+Texture2D _Bump; SamplerState trilinearRepeatSampler; Texture2D<float> _In; RWTexture2D<float> _Out; RWStructuredBuffer<int> _Sums; int _Size; float _Lod;
+float2 Slope(int2 p) { float4 t = _Bump.SampleLevel(trilinearRepeatSampler, (p + 0.5) / _Size, _Lod); float2 n = float2(t.a * t.r, t.g) * 2 - 1; return -n / sqrt(max(1 - dot(n, n), 0.06)); }
+[numthreads(8, 8, 1)] void Rise(uint2 id : SV_DispatchThreadID)
+{
+    if (_Size <= 8) { _Out[id] = 0; return; }
+    float2 p = id * 0.5 - 0.25; int2 c = floor(p); float2 f = p - c; int m = _Size / 2 - 1;
+    _Out[id] = lerp(lerp(_In[c & m], _In[(c + int2(1, 0)) & m], f.x), lerp(_In[(c + int2(0, 1)) & m], _In[(c + 1) & m], f.x), f.y);
+}
+[numthreads(8, 8, 1)] void Fit(uint2 id : SV_DispatchThreadID)
+{
+    int m = _Size - 1; int2 l = (int2(id) - int2(1, 0)) & m, r = (int2(id) + int2(1, 0)) & m, d = (int2(id) - int2(0, 1)) & m, u = (int2(id) + int2(0, 1)) & m;
+    float2 here = Slope(id); float steep = 0.5 * (Slope(r).x - Slope(l).x + Slope(u).y - Slope(d).y) / _Size;
+    float h = 0.25 * (_In[l] + _In[r] + _In[d] + _In[u] - steep); _Out[id] = lerp(_In[id], h, 0.8);
+}
+[numthreads(8, 8, 1)] void Weigh(uint2 id : SV_DispatchThreadID) { InterlockedAdd(_Sums[0], (int)round(_In[id] * 65536)); }
+[numthreads(8, 8, 1)] void Keep(uint2 id : SV_DispatchThreadID) { _Out[id] = _In[id] - _Sums[0] / (65536.0 * _Size * _Size); }

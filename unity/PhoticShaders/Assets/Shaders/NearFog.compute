@@ -1,0 +1,24 @@
+// Tables of our fog for the game's own see-through shaders, each right for things at one distance (NearFog.cs). Those shaders look the water up by direction only and take it for the same all the way,
+// so the one table for everything (Fit in native/PhoticNative/volume.hlsl), right far away, gave glass and decals close by too little fog: they showed black in front of silt and dark water.
+#pragma kernel Make
+#include "WaterGrid.hlsl"
+RWTexture2D<float4> _Loss, _Glow; Texture2D<float> _CameraDepthTexture;
+float4 _Slot;                    // metres (0: as far as the solid thing in that direction, for what lies on its skin), cells along a side
+float4x4 _ToScreen; float4 _Ahead, _ZParams, _EyeAt; // the camera of this frame, for the depth picture
+[numthreads(8, 8, 1)]
+void Make(uint2 id : SV_DispatchThreadID)
+{
+    uint n = (uint)_Slot.y; float3 dir = normalize((float3(id.x, id.y / n, id.y % n) + 0.5) / n - 0.5 + 1e-5); float far = _Slot.x;
+    if (far <= 0)
+    {
+        far = 60; float4 q = mul(_ToScreen, float4(_EyeAt.xyz + dir * 10, 1)); float w, h; _CameraDepthTexture.GetDimensions(w, h);
+        if (q.w > 0.5)
+        {
+            // The nearest around it: next to the edge of a hull its own skin counts, not the water behind.
+            float2 at = q.xy / q.w * 0.5 + 0.5; at.y = 1 - at.y; float near = 1e9; for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) { float2 p = at + float2(x * h / w, y) * 0.02; if (any(p != saturate(p))) continue; near = min(near, 1 / (_ZParams.z * _CameraDepthTexture.Load(int3(min(p * float2(w, h), float2(w, h) - 1), 0)) + _ZParams.w)); }
+            if (near < 1e8) far = clamp(near / max(dot(dir, _Ahead.xyz), 0.2), 0.5, 200);
+        }
+    }
+    float3 l, t; At(dir * far, l, t); t = clamp(t, 1e-4, 0.9999); float3 k = -log(t) / far;
+    _Loss[id] = float4(k, 0); _Glow[id] = float4(l * k / (1 - t), 1);
+}

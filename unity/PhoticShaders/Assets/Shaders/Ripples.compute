@@ -1,0 +1,71 @@
+// The moving net of sunlight under the waves (caustics), and with it the beams in the water. Sends a grid of sun rays through the sea's surface, bends
+// each one by the slope it meets, and counts how many land where, at four depths. 1 = as much light as without waves.
+// Done twice: a fine map around the player (layers 0 to 3), and a wider one of coarser points (4 to 7) for the net of light further away.
+// A place on the map is where a ray would come in that runs the mean way below the sea, so the same map fits every depth. Read by Ripple() in cache.hlsli.
+#pragma kernel Clear
+#pragma kernel Cast
+#pragma kernel Count
+#pragma kernel Theirs
+#include "Sea.hlsl"
+#include "Foam.hlsl"
+
+#define N 512
+#define RAYS 640                         // a margin around the map, for light that comes in from outside
+RWTexture2DArray<uint> _Landed;
+Texture2DArray<uint> _LandedIn;
+RWTexture2DArray<float> _Ripples;
+float4 _Middle;                          // middle of the map, metres per point
+uint _First;                             // layer to begin at
+float4 _SunMean;                         // the same below the sea, on average: SunWet in RayLamps.cs
+float4 _SunWay;                          // the sun's light, towards the ground
+
+// The game's own moving picture, one tile of it, as its sun lamp uses it.
+Texture2D<float4> _Picture; float4 _Theirs; // light that is always there, strength of the picture
+[numthreads(8, 8, 1)]
+void Theirs(uint3 id : SV_DispatchThreadID)
+{
+    float3 c = max(0, _Theirs.x + _Theirs.y * _Picture.SampleLevel(trilinearRepeatSampler, (id.xy + 0.5) / N, 0).rgb); _Ripples[uint3(id.xy, 0)] = c.r; _Ripples[uint3(id.xy, 1)] = c.g; _Ripples[uint3(id.xy, 2)] = c.b;
+}
+
+[numthreads(8, 8, 1)] void Clear(uint3 id : SV_DispatchThreadID) { _Landed[id] = 0; }
+
+void Put(int2 at, uint slice, float share) { if (all(at >= 0) && all(at < N)) InterlockedAdd(_Landed[uint3(at, slice)], (uint)(share * 256 + 0.5)); }
+
+[numthreads(8, 8, 1)]
+void Cast(uint3 id : SV_DispatchThreadID)
+{
+    float metre = _Middle.z; float2 off = ((float2)id.xy + 0.5 - RAYS / 2) * metre, at = _Middle.xy + off;
+    float2 s[4]; [unroll] for (int i = 0; i < 4; i++) s[i] = _SeaSlope.SampleLevel(trilinearRepeatSampler, float3(at / _SeaSizes[i], i), max(0, log2(metre * 256 / _SeaSizes[i]))).xy;
+    float2 wake = 0; [branch] if (WakeEdge(at) > 0) wake = WakeSlope(at);
+    // Foam and bubbles throw light back up. The sea as a whole keeps its light, or there would be a bright ring where these maps end.
+    float light = 1;
+    [branch] if (_FoamSet.w > 0)
+    {
+        float4 foam = AllFoam(at, metre) * _SeaMore.w; float2 mean = _CapsAt.w > 0 ? _CapsFar.SampleLevel(trilinearRepeatSampler, 0.5, 10).xy * _SeaMore.w : 0;
+        float over = 1 - (1 - FoamOver(at - _FrothAt.xy, foam.x, foam.y, foam.z, metre)) * lerp(1, exp(-foam.w), 0.6); light = (1 - _FoamSet.w * over) / (1 - _FoamSet.w * saturate(mean.x + 0.75 * OldMuch(mean.y * 0.6)));
+    }
+    static const float depth[4] = { 1, 2.718, 7.389, 20.086 };
+    // Waves of every size gather light best at a depth of their own. Below that the small ones only scatter it, and smear the net of the large ones into blurred spots. So they count for less, the deeper it is.
+    static const float2 small[4] = { float2(1, 1), float2(1, 0.5), float2(1, 0.17), float2(0.6, 0.04) };
+    [unroll] for (uint k = 0; k < 4; k++)
+    {
+        float2 slope = s[0] + s[1] + s[2] * small[k].x + s[3] * small[k].y + wake * lerp(small[k].y, 1, 0.5); float3 way = refract(_SunWay.xyz, normalize(float3(-slope.x, 1, -slope.y)), 1 / kDense); float2 bent = way.xz / max(-way.y, 0.1) - _SunMean.xz / max(-_SunMean.y, 0.1);
+        float2 to = (off + bent * depth[k]) / metre + N / 2 - 0.5; int2 q = (int2)floor(to); float2 f = to - q;
+        Put(q, k, light * (1 - f.x) * (1 - f.y)); Put(q + int2(1, 0), k, light * f.x * (1 - f.y)); Put(q + int2(0, 1), k, light * (1 - f.x) * f.y); Put(q + 1, k, light * f.x * f.y);
+    }
+}
+
+// Neighbours together, or the grid of rays would show. Where the light is spread thin, more of them. A block of points reads what lies in and around it once, and they share it.
+groupshared float around[144];
+[numthreads(8, 8, 1)]
+void Count(uint3 id : SV_DispatchThreadID, uint3 block : SV_GroupID, uint3 at : SV_GroupThreadID, uint me : SV_GroupIndex)
+{
+    for (uint i = me; i < 144; i += 64) around[i] = _LandedIn[uint3(clamp(int2(block.xy * 8) + int2(i % 12, i / 12) - 2, 0, N - 1), id.z)];
+    GroupMemoryBarrierWithGroupSync();
+    float few = 0, many = 0;
+    [unroll] for (int y = -2; y <= 2; y++) [unroll] for (int x = -2; x <= 2; x++)
+    {
+        float c = around[(at.y + y + 2) * 12 + at.x + x + 2]; few += c * max(0, 2 - abs(x)) * max(0, 2 - abs(y)); many += c * (3 - abs(x)) * (3 - abs(y));
+    }
+    few /= 16 * 256; many /= 81 * 256; _Ripples[id + uint3(0, 0, _First)] = min(lerp(many, few, saturate((many - 0.7) * 1.5)), 12);
+}

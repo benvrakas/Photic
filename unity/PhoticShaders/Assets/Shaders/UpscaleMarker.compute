@@ -1,0 +1,17 @@
+// Never really runs: native/PhoticUpscale/frame_hooks.cpp sees this call and records DLSS in its place.
+// It has to use every texture, or the compiler drops them and Unity does not prepare them.
+#pragma kernel Marker
+#pragma kernel Guides
+#pragma kernel Shown
+Texture2D<float4> _Color;
+Texture2D<float> _Depth;
+Texture2D<float2> _Motion;
+RWTexture2D<float4> _Output;
+Texture2D<float4> _Diffuse, _Specular, _Normals; Texture2D<float> _Hit;
+[numthreads(1, 1, 1)] void Shown(uint3 id : SV_DispatchThreadID) { if (id.x == 12345) _Output[id.xy] = _Color[id.xy] + _Diffuse[id.xy] + _Specular[id.xy]; }
+[numthreads(1, 1, 1)] void Guides(uint3 id : SV_DispatchThreadID) { if (id.x == 12345) _Output[id.xy] = _Diffuse[id.xy] + _Specular[id.xy] + _Normals[id.xy] + _Hit[id.xy]; }
+[numthreads(1, 1, 1)]
+void Marker(uint3 id : SV_DispatchThreadID)
+{
+    _Output[id.xy] = _Color[id.xy] + _Depth[id.xy] + _Motion[id.xy].xyxy;
+}

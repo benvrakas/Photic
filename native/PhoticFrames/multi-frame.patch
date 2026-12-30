@@ -1,0 +1,819 @@
+diff --git a/ffx-api/src/ffx_provider.cpp b/ffx-api/src/ffx_provider.cpp
+index d7c0e64..812e705 100644
+--- a/ffx-api/src/ffx_provider.cpp
++++ b/ffx-api/src/ffx_provider.cpp
+@@ -22,8 +22,6 @@
+ 
+ #include "ffx_provider.h"
+ 
+-#include "ffx_provider_fsr2.h"
+-#include "ffx_provider_fsr3upscale.h"
+ #include "ffx_provider_framegeneration.h"
+ #include "ffx_provider_external.h"
+ 
+@@ -41,8 +39,6 @@
+ #endif // FFX_BACKEND_VK
+ 
+ static constexpr ffxProvider* providers[] = {
+-    &ffxProvider_FSR3Upscale::Instance,
+-    &ffxProvider_FSR2::Instance,
+     &ffxProvider_FrameGeneration::Instance,
+ #ifdef FFX_BACKEND_DX12
+     &ffxProvider_FrameGenerationSwapChain_DX12::Instance,
+@@ -74,6 +70,7 @@ struct ExternalProviderData
+ void GetExternalProviders(ID3D12Device* device, uint64_t descType)
+ {
+     static IAmdExtFfxApi* apiExtension = nullptr;
++    return;     // Photic: a version from the driver would make one frame only
+ 
+     if (nullptr != device)
+     {
+diff --git a/ffx-api/src/ffx_provider_framegeneration.cpp b/ffx-api/src/ffx_provider_framegeneration.cpp
+index 5b6e9d7..81bd6f0 100644
+--- a/ffx-api/src/ffx_provider_framegeneration.cpp
++++ b/ffx-api/src/ffx_provider_framegeneration.cpp
+@@ -437,6 +437,8 @@ ffxReturnCode_t ffxProvider_FrameGeneration::Dispatch(ffxContext* context, const
+         }
+ 
+         // Frame interpolation
++        const uint32_t madeCount = desc->numGeneratedFrames < 1 ? 1 : desc->numGeneratedFrames > 4 ? 4 : desc->numGeneratedFrames;
++        for (uint32_t madeIndex = 0; madeIndex < madeCount; madeIndex++)
+         {
+             FfxFrameInterpolationDispatchDescription fiDispatchDesc{0};
+ 
+@@ -450,7 +452,9 @@ ffxReturnCode_t ffxProvider_FrameGeneration::Dispatch(ffxContext* context, const
+ 
+             fiDispatchDesc.renderSize.width  = prepDesc->renderSize.width;
+             fiDispatchDesc.renderSize.height = prepDesc->renderSize.height;
+-            fiDispatchDesc.output = Convert(desc->outputs[0]);
++            fiDispatchDesc.output = Convert(desc->outputs[madeIndex]);
++            fiDispatchDesc.madeIndex = madeIndex;
++            fiDispatchDesc.madeCount = madeCount;
+             fiDispatchDesc.opticalFlowVector = internal_context->backendInterfaceShared.fpGetResource(&internal_context->backendInterfaceShared, internal_context->sharedResources[FFX_FSR3_RESOURCE_IDENTIFIER_OPTICAL_FLOW_VECTOR]);
+             fiDispatchDesc.opticalFlowSceneChangeDetection = internal_context->backendInterfaceShared.fpGetResource(&internal_context->backendInterfaceShared, internal_context->sharedResources[FFX_FSR3_RESOURCE_IDENTIFIER_OPTICAL_FLOW_SCD_OUTPUT]);
+             fiDispatchDesc.opticalFlowBlockSize = 8;
+diff --git a/sdk/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation.h b/sdk/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation.h
+index ccf2e23..9f4ad43 100644
+--- a/sdk/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation.h
++++ b/sdk/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation.h
+@@ -99,11 +99,11 @@ void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FfxFloat32x3 fInterpolated
+     // Binarize disucclusion factor
+     FfxFloat32x2 fDisocclusionFactor = FfxFloat32x2(FFX_EQUAL(ffxSaturate(SampleDisocclusionMask(fLrUvInInterpolationRect).xy), FfxFloat32x2(1.0, 1.0)));
+ 
+-    InterpolationSourceColor fPrevColorGame = SampleTextureBilinear(false, fUvInScreenSpace, +gameMv.fMotionVector * fUvLetterBoxScale, DisplaySize()); // Get in previous frame buffer, the color of interpolated pixel
+-    InterpolationSourceColor fCurrColorGame = SampleTextureBilinear(true, fUvInScreenSpace, -gameMv.fMotionVector * fUvLetterBoxScale, DisplaySize()); // Get color in current framebuffer, of color of interpolated pixel
++    InterpolationSourceColor fPrevColorGame = SampleTextureBilinear(false, fUvInScreenSpace, +gameMv.fMotionVector * HalvesToPrevious() * fUvLetterBoxScale, DisplaySize()); // Get in previous frame buffer, the color of interpolated pixel
++    InterpolationSourceColor fCurrColorGame = SampleTextureBilinear(true, fUvInScreenSpace, -gameMv.fMotionVector * HalvesToCurrent() * fUvLetterBoxScale, DisplaySize()); // Get color in current framebuffer, of color of interpolated pixel
+ 
+-    InterpolationSourceColor fPrevColorOF = SampleTextureBilinear(false, fUvInScreenSpace, +ofMv.fMotionVector * fUvLetterBoxScale, DisplaySize());
+-    InterpolationSourceColor fCurrColorOF = SampleTextureBilinear(true, fUvInScreenSpace, -ofMv.fMotionVector * fUvLetterBoxScale, DisplaySize());
++    InterpolationSourceColor fPrevColorOF = SampleTextureBilinear(false, fUvInScreenSpace, +ofMv.fMotionVector * HalvesToPrevious() * fUvLetterBoxScale, DisplaySize());
++    InterpolationSourceColor fCurrColorOF = SampleTextureBilinear(true, fUvInScreenSpace, -ofMv.fMotionVector * HalvesToCurrent() * fUvLetterBoxScale, DisplaySize());
+ 
+     FfxFloat32 fDisoccludedFactor = 0.0f;
+ 
+@@ -115,9 +115,9 @@ void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FfxFloat32x3 fInterpolated
+         // Inpaint in bi-directional disocclusion areas
+         updateInPaintingWeight(fInPaintingWeight, FfxFloat32(length(fDisocclusionFactor) <= FFX_FRAMEINTERPOLATION_EPSILON));
+ 
+-        FfxFloat32 t = 0.5f;
+-        t += 0.5f * (1 - (fDisocclusionFactor.x));
+-        t -= 0.5f * (1 - (fDisocclusionFactor.y));
++        FfxFloat32 t = Moment();
++        if (fDisocclusionFactor.x != fDisocclusionFactor.y)
++            t = fDisocclusionFactor.x > fDisocclusionFactor.y ? 0.0f : 1.0f;
+         // Say if fDisocclusionFactor.x is 1 and fDisocclusionFactor.y = 0, then t will be 0. fInterpolatedColor will be entirely from fPrevColorGame 
+         fInterpolatedColor = ffxLerp(fPrevColorGame.fRaw, fCurrColorGame.fRaw, ffxSaturate(t));
+         fDisoccludedFactor = ffxSaturate(1 - ffxMin(fDisocclusionFactor.x, fDisocclusionFactor.y));
+@@ -138,11 +138,11 @@ void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FfxFloat32x3 fInterpolated
+ 
+     {
+ 
+-        FfxFloat32 ofT = 0.5f;
++        FfxFloat32 ofT = Moment();
+ 
+         if (fPrevColorOF.fBilinearWeightSum > 0 && fCurrColorOF.fBilinearWeightSum > 0)
+         {
+-            ofT = 0.5f;
++            ofT = Moment();
+         }
+         else if (fPrevColorOF.fBilinearWeightSum > 0)
+         {
+diff --git a/sdk/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h b/sdk/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
+index a58743d..906e616 100644
+--- a/sdk/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
++++ b/sdk/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_callbacks_hlsl.h
+@@ -77,12 +77,30 @@
+ 
+         FfxFloat32x2    minMaxLuminance;
+         FfxFloat32      fTanHalfFOV;
+-        FfxInt32        _pad1;
++        FfxFloat32      fMoment;                // Photic: 0 = previous frame, 1 = current frame
+ 
+         FfxFloat32x2    fJitter;
+         FfxFloat32x2    fMotionVectorScale;
+     }
+ 
++    // Photic: the motion fields hold half of the way from the current to the previous frame. These turn that half into the way from the made-up frame.
++    const FfxFloat32 Moment()
++    {
++        return fMoment;
++    }
++    const FfxFloat32 HalvesToPrevious()
++    {
++        return 2.0f * fMoment;
++    }
++    const FfxFloat32 HalvesToCurrent()
++    {
++        return 2.0f * (1.0f - fMoment);
++    }
++    const FfxBoolean FirstOfFrame()
++    {
++        return Mode == 0;
++    }
++
+     const FfxFloat32x2 Jitter()
+     {
+         return fJitter;
+diff --git a/sdk/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_common.h b/sdk/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_common.h
+index 8206bf4..73bf4e0 100644
+--- a/sdk/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_common.h
++++ b/sdk/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_common.h
+@@ -362,8 +362,8 @@ void LoadInpaintedGameFieldMv(FfxFloat32x2 fUv, out VectorFieldEntry vfElement)
+         vfElement.bInPainted            = true;
+     }
+ 
+-    vfElement.bNegOutside = !IsUvInside(fUv - vfElement.fMotionVector);
+-    vfElement.bPosOutside = !IsUvInside(fUv + vfElement.fMotionVector);
++    vfElement.bNegOutside = !IsUvInside(fUv - vfElement.fMotionVector * HalvesToCurrent());
++    vfElement.bPosOutside = !IsUvInside(fUv + vfElement.fMotionVector * HalvesToPrevious());
+     vfElement.fVelocity   = length(vfElement.fMotionVector);
+ }
+ #endif
+@@ -409,8 +409,8 @@ void SampleOpticalFlowMotionVectorField(FfxFloat32x2 fUv, out VectorFieldEntry v
+         vfElement.uLowPriorityFactor /= fWeightSum;
+     }
+ 
+-    vfElement.bNegOutside = !IsUvInside(fUv - vfElement.fMotionVector);
+-    vfElement.bPosOutside = !IsUvInside(fUv + vfElement.fMotionVector);
++    vfElement.bNegOutside = !IsUvInside(fUv - vfElement.fMotionVector * HalvesToCurrent());
++    vfElement.bPosOutside = !IsUvInside(fUv + vfElement.fMotionVector * HalvesToPrevious());
+     vfElement.fVelocity   = length(vfElement.fMotionVector);
+ }
+ #endif
+diff --git a/sdk/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h b/sdk/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h
+index 03adc96..ab06d85 100644
+--- a/sdk/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h
++++ b/sdk/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h
+@@ -125,18 +125,18 @@ void computeDisocclusionMask(FfxInt32x2 iPxPos)
+     VectorFieldEntry gameMv;
+     LoadInpaintedGameFieldMv(fDepthUv, gameMv);
+ 
+-    const FfxFloat32 fDepthClipInterpolatedToPrevious   = 1.0f - ComputeDepthClip(0, fDepthUv + gameMv.fMotionVector, fDilatedDepth);
+-    const FfxFloat32 fDepthClipInterpolatedToCurrent    = 1.0f - ComputeDepthClip(1, fDepthUv - gameMv.fMotionVector, fDilatedDepth);
++    const FfxFloat32 fDepthClipInterpolatedToPrevious   = 1.0f - ComputeDepthClip(0, fDepthUv + gameMv.fMotionVector * HalvesToPrevious(), fDilatedDepth);
++    const FfxFloat32 fDepthClipInterpolatedToCurrent    = 1.0f - ComputeDepthClip(1, fDepthUv - gameMv.fMotionVector * HalvesToCurrent(), fDilatedDepth);
+     FfxFloat32x2 fDisocclusionMask = FfxFloat32x2(fDepthClipInterpolatedToPrevious, fDepthClipInterpolatedToCurrent);
+ 
+     fDisocclusionMask = FfxFloat32x2(FFX_GREATER_THAN_EQUAL(fDisocclusionMask, ffxBroadcast2(FFX_FRAMEINTERPOLATION_EPSILON)));
+ 
+     // Avoid false disocclusion if primary game vector pointer outside screen area
+     const FfxFloat32x2 fSrcMotionVector   = gameMv.fMotionVector * 2.0f;
+-    const FfxInt32x2   iSamplePosPrevious = FfxInt32x2((fDepthUv + fSrcMotionVector) * RenderSize());
++    const FfxInt32x2   iSamplePosPrevious = FfxInt32x2((fDepthUv + fSrcMotionVector * HalvesToPrevious()) * RenderSize());
+     fDisocclusionMask.x = ffxSaturate(fDisocclusionMask.x + FfxFloat32(!IsOnScreen(iSamplePosPrevious, RenderSize())));
+ 
+-    const FfxInt32x2 iSamplePosCurrent = FfxInt32x2((fDepthUv - fSrcMotionVector) * RenderSize());
++    const FfxInt32x2 iSamplePosCurrent = FfxInt32x2((fDepthUv - fSrcMotionVector * HalvesToCurrent()) * RenderSize());
+     fDisocclusionMask.y = ffxSaturate(fDisocclusionMask.y + FfxFloat32(!IsOnScreen(iSamplePosCurrent, RenderSize())));
+ 
+     StoreDisocclusionMask(iPxPos, fDisocclusionMask);
+diff --git a/sdk/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_game_motion_vector_field.h b/sdk/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_game_motion_vector_field.h
+index 574e3df..4526c9c 100644
+--- a/sdk/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_game_motion_vector_field.h
++++ b/sdk/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_game_motion_vector_field.h
+@@ -46,7 +46,8 @@ void computeGameFieldMvs(FfxInt32x2 iPxPos)
+     const FfxFloat32 fDepthSample = LoadDilatedDepth(iPxPos + iDistortionPixelOffset);
+     const FfxFloat32x2 fGameMotionVector = LoadDilatedMotionVector(iPxPos + iDistortionPixelOffset);
+     const FfxFloat32x2 fMotionVectorHalf = fGameMotionVector * 0.5f;
+-    const FfxFloat32x2 fInterpolatedLocationUv = fUvInScreenSpace + fMotionVectorHalf;
++    const FfxFloat32x2 fWayFromCurrent = fMotionVectorHalf * HalvesToCurrent();
++    const FfxFloat32x2 fInterpolatedLocationUv = fUvInScreenSpace + fWayFromCurrent;
+ 
+     const FfxFloat32 fViewSpaceDepth = ConvertFromDeviceDepthToViewSpace(fDepthSample);
+     const FfxUInt32 uHighPriorityFactorPrimary = getPriorityFactorFromViewSpaceDepth(fViewSpaceDepth);
+@@ -86,7 +87,7 @@ void computeGameFieldMvs(FfxInt32x2 iPxPos)
+         FfxUInt32 uNumPrimaryHits = 0;
+         const FfxFloat32 fSecondaryStepScale = length(1.0f / RenderSize());
+         const FfxFloat32x2 fStepMv = normalize(fGameMotionVector);
+-        const FfxFloat32 fBreakDist = ffxMin(length(fMotionVectorHalf), length(FfxFloat32x2(0.5f, 0.5f)));
++        const FfxFloat32 fBreakDist = ffxMin(length(fWayFromCurrent), length(FfxFloat32x2(0.5f, 0.5f)));
+ 
+         for (FfxFloat32 fMvScale = fSecondaryStepScale; fMvScale <= fBreakDist && bWriteSecondary; fMvScale += fSecondaryStepScale)
+         {
+diff --git a/sdk/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_optical_flow_vector_field.h b/sdk/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_optical_flow_vector_field.h
+index 8432132..3d0aa17 100644
+--- a/sdk/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_optical_flow_vector_field.h
++++ b/sdk/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_optical_flow_vector_field.h
+@@ -49,7 +49,7 @@ void computeOpticalFlowFieldMvs(FfxUInt32x2 dtID, FfxFloat32x2 fOpticalFlowVecto
+ 
+         const FfxUInt32x2 packedVectorPrimary = PackVectorFieldEntries(true, uHighPriorityFactor, uLowPriorityFactor, fMotionVectorHalf);
+ 
+-        BilinearSamplingData bilinearInfo = GetBilinearSamplingData(fUv + fMotionVectorHalf, GetOpticalFlowSize2());
++        BilinearSamplingData bilinearInfo = GetBilinearSamplingData(fUv + fMotionVectorHalf * HalvesToCurrent(), GetOpticalFlowSize2());
+         for (FfxInt32 iSampleIndex = 0; iSampleIndex < 4; iSampleIndex++)
+         {
+             const FfxInt32x2 iOffset = bilinearInfo.iOffsets[iSampleIndex];
+diff --git a/sdk/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_reconstruct_previous_depth.h b/sdk/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_reconstruct_previous_depth.h
+index d85f673..8778fcf 100644
+--- a/sdk/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_reconstruct_previous_depth.h
++++ b/sdk/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_reconstruct_previous_depth.h
+@@ -57,7 +57,7 @@ void reconstructPreviousDepth(FfxInt32x2 iPxPos)
+     FfxFloat32x2 fMotionVector = LoadDilatedMotionVector(iPxPos + iDistortionPixelOffset);
+     FfxFloat32   fDilatedDepth = LoadDilatedDepth(iPxPos + iDistortionPixelOffset);
+ 
+-    ReconstructPrevDepth(iPxPos, 1, fDilatedDepth, fMotionVector * 0.5f, RenderSize());
++    ReconstructPrevDepth(iPxPos, 1, fDilatedDepth, fMotionVector * 0.5f * HalvesToCurrent(), RenderSize());
+ }
+ 
+ #endif // FFX_FRAMEINTERPOLATION_RECONSTRUCT_PREVIOUS_DEPTH_H
+diff --git a/sdk/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_setup.h b/sdk/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_setup.h
+index 60dd323..71c5d6f 100644
+--- a/sdk/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_setup.h
++++ b/sdk/include/FidelityFX/gpu/frameinterpolation/ffx_frameinterpolation_setup.h
+@@ -31,7 +31,7 @@ void setupFrameinterpolationResources(FfxInt32x2 iPxPos)
+     {
+         if(Reset() || HasSceneChanged()) {
+             StoreCounter(COUNTER_FRAME_INDEX_SINCE_LAST_RESET, 0);
+-        } else {
++        } else if (FirstOfFrame()) {
+             FfxUInt32 counter = RWLoadCounter(COUNTER_FRAME_INDEX_SINCE_LAST_RESET);
+             StoreCounter(COUNTER_FRAME_INDEX_SINCE_LAST_RESET, counter + 1);
+         }
+diff --git a/sdk/include/FidelityFX/host/ffx_frameinterpolation.h b/sdk/include/FidelityFX/host/ffx_frameinterpolation.h
+index 2340d04..5139f00 100644
+--- a/sdk/include/FidelityFX/host/ffx_frameinterpolation.h
++++ b/sdk/include/FidelityFX/host/ffx_frameinterpolation.h
+@@ -279,6 +279,9 @@ typedef struct FfxFrameInterpolationDispatchDescription {
+     FfxResource                         reconstructedPrevDepth;             ///< The reconstructed depth buffer data
+ 
+     FfxResource                         distortionField;                    ///< A resource containing distortion offset data used when distortion post effects are enabled.
++
++    uint32_t                            madeIndex;                          ///< Photic: which of the frames between two real ones this is, from 0. The first one comes first.
++    uint32_t                            madeCount;                          ///< Photic: how many frames are made between two real ones. 0 counts as 1.
+ } FfxFrameInterpolationDispatchDescription;
+ 
+ FFX_API FfxErrorCode ffxFrameInterpolationDispatch(FfxFrameInterpolationContext* context, const FfxFrameInterpolationDispatchDescription* params);
+diff --git a/sdk/include/antilag2/ffx_antilag2_dx12.h b/sdk/include/antilag2/ffx_antilag2_dx12.h
+new file mode 100644
+index 0000000..446b5fc
+--- /dev/null
++++ b/sdk/include/antilag2/ffx_antilag2_dx12.h
+@@ -0,0 +1,249 @@
++// This file is part of the Anti-Lag 2.0 SDK.
++//
++// Copyright (c) 2024 Advanced Micro Devices, Inc. All rights reserved.
++//
++// Permission is hereby granted, free of charge, to any person obtaining a copy
++// of this software and associated documentation files (the "Software"), to deal
++// in the Software without restriction, including without limitation the rights
++// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++// copies of the Software, and to permit persons to whom the Software is
++// furnished to do so, subject to the following conditions:
++// The above copyright notice and this permission notice shall be included in
++// all copies or substantial portions of the Software.
++//
++// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
++// THE SOFTWARE.
++
++#pragma once
++
++namespace AMD {
++namespace AntiLag2DX12 {
++
++    struct Context;
++
++    // Initialize function - call this once before the Update function.
++    // context - Declare a persistent Context variable in your game code. Ensure the contents are zero'ed, and pass the address in to initialize it.
++    //           Be sure to use the *same* context object everywhere when calling the Anti-Lag 2.0 SDK functions.
++    // device - The game's D3D12 device.
++    // A return value of S_OK indicates that Anti-Lag 2.0 is available on the system.
++    HRESULT Initialize( Context* context, ID3D12Device* device );
++
++    // DeInitialize function - call this before destroying the device.
++    // context - address of the game's context object.
++    // The return value is the reference count of the internal API. It should be 0.
++    ULONG DeInitialize( Context* context );
++
++    // Update function - call this just before the input to the game is polled.
++    // context - address of the game's context object.
++    // enable - enables or disables Anti-Lag 2.0.
++    // maxFPS - sets a framerate limit. Zero will disable the limiter.
++    HRESULT Update( Context* context, bool enable, unsigned int maxFPS );
++
++    // Call this on the game render thread once the game's main rendering workload has been submitted in an ExecuteCommandLists call.
++    // Call before the FSR 3 Present call is made.
++    // This is only required if frame generation is enabled, but calling it anyway is harmless.
++    // context - address of the game's context object.
++    HRESULT MarkEndOfFrameRendering( Context* context );
++
++    // Call this on the presentation thread just before the Present call.
++    // This is only required if frame generation is enabled, but calling it anyway is harmless.
++    // context - address of the game's context object.
++    // bInterpolatedFrame - whether the frame about to be presented is interpolated.
++    HRESULT SetFrameGenFrameType( Context* context, bool bInterpolatedFrame );
++
++    //
++    // End of public API section.
++    // Private implementation details below.
++    //
++
++    // Forward declaration of the Anti-Lag interface into the DX12 driver
++    MIDL_INTERFACE("44085fbe-e839-40c5-bf38-0ebc5ab4d0a6")
++    IAmdExtAntiLagApi: public IUnknown
++    {
++    public:
++        virtual HRESULT UpdateAntiLagState(VOID* pData) = 0;
++    };
++
++    // Context structure for the SDK. Declare a persistent object of this type *once* in your game code.
++    // Ensure the contents are initialized to zero before calling Initialize() but do not modify these members directly after that.
++    struct Context
++    {
++        IAmdExtAntiLagApi*  m_pAntiLagAPI = nullptr;
++        bool                m_enabled = false;
++        unsigned int        m_maxFPS = 0;
++    };
++
++    // Structure version 1 for Anti-Lag 2.0:
++    struct APIData_v1
++    {
++        unsigned int    uiSize;
++        unsigned int    uiVersion;
++        unsigned int    eMode;
++        const char*     sControlStr;
++        unsigned int    uiControlStrLength;
++        unsigned int    maxFPS;
++    };
++    static_assert(sizeof(APIData_v1) == 32, "Check structure packing compiler settings.");
++
++    // Structure version 2 for Anti-Lag 2.0:
++    struct APIData_v2
++    {
++        unsigned int    uiSize;
++        unsigned int    uiVersion;
++        struct Flags
++        {
++            unsigned int unused0               : 1;
++            unsigned int unused1               : 1;
++
++            unsigned int signalFgFrameType     : 1;
++            unsigned int isInterpolatedFrame   : 1;
++
++            unsigned int signalGetUserInputIdx : 1;
++            unsigned int signalEndOfFrameIdx   : 1;
++
++            unsigned int reserved              :26;
++        }               flags;
++        unsigned __int64    iiFrameIdx;
++        unsigned __int64    uiiReserved[19];
++    };
++    static_assert(sizeof(APIData_v2) == 176, "Check structure packing compiler settings.");
++
++    inline HRESULT Initialize( Context* context, ID3D12Device* device )
++    {
++        HRESULT hr = E_INVALIDARG;
++        if ( context && device && context->m_pAntiLagAPI == nullptr )
++        {
++            HMODULE hModule = GetModuleHandleA("amdxc64.dll");
++            if ( hModule )
++            {
++                typedef HRESULT(__cdecl* PFNAmdExtD3DCreateInterface)( IUnknown* pOuter, REFIID riid, void** ppvObject );
++                PFNAmdExtD3DCreateInterface AmdExtD3DCreateInterface = static_cast<PFNAmdExtD3DCreateInterface>( (VOID*)GetProcAddress(hModule, "AmdExtD3DCreateInterface") );
++                if ( AmdExtD3DCreateInterface )
++                {
++                    hr = AmdExtD3DCreateInterface( device, __uuidof(IAmdExtAntiLagApi), (void**)&context->m_pAntiLagAPI );
++                    if ( hr == S_OK && context->m_pAntiLagAPI )
++                    {
++                        APIData_v1 data = {};
++                        data.uiSize = sizeof(data);
++                        data.uiVersion = 1;
++                        data.eMode = 2; // Anti-Lag 2.0 is disabled during initialization
++                        data.sControlStr = nullptr;
++                        data.uiControlStrLength = 0;
++                        data.maxFPS = 0;
++
++                        hr = context->m_pAntiLagAPI->UpdateAntiLagState( &data );
++                    }
++
++                    if ( hr != S_OK )
++                    {
++                        DeInitialize( context );
++                    }
++                }
++            }
++            else
++            {
++                hr = E_HANDLE;
++            }
++        }
++        return hr;
++    }
++
++    inline ULONG DeInitialize( Context* context )
++    {
++        ULONG refCount = 0;
++        if ( context )
++        {
++            if ( context->m_pAntiLagAPI )
++            {
++                refCount = context->m_pAntiLagAPI->Release();
++                context->m_pAntiLagAPI = nullptr;
++            }
++            context->m_enabled = false;
++        }
++
++        return refCount;
++    }
++
++    inline HRESULT Update( Context* context, bool enabled, unsigned int maxFPS )
++    {
++        // This function needs to be called once per frame, before the user input
++        // is sampled - or optionally also when the UI settings are modified.
++        if ( context && context->m_pAntiLagAPI )
++        {
++            // Update the Anti-Lag 2.0 internal state only when necessary:
++            if ( context->m_enabled != enabled || context->m_maxFPS != maxFPS )
++            {
++                context->m_enabled = enabled;
++                context->m_maxFPS = maxFPS;
++
++                APIData_v1 data = {};
++                data.uiSize = sizeof(data);
++                data.uiVersion = 1;
++                data.eMode = enabled ? 1 : 2;
++                data.sControlStr = nullptr;
++                data.uiControlStrLength = 0;
++                data.maxFPS = maxFPS;
++
++                // Only call the function with non-null arguments when setting state.
++                // Make sure not to set the state every frame.
++                context->m_pAntiLagAPI->UpdateAntiLagState( &data );
++            }
++
++            // Call the function with a nullptr to insert the latency-reducing delay.
++            // (if the state has not been set to 'enabled' this call will have no effect)
++            HRESULT hr = context->m_pAntiLagAPI->UpdateAntiLagState( nullptr );
++            if ( hr == S_OK || hr == S_FALSE )
++            {
++                return S_OK;
++            }
++            else
++            {
++                return hr;
++            }
++        }
++        else
++        {
++            return E_NOINTERFACE;
++        }
++    }
++
++    // Internal helper function
++    inline HRESULT SetFrameGenParamsInternal( Context* context, APIData_v2::Flags flags )
++    {
++        if ( context && context->m_pAntiLagAPI )
++        {
++            APIData_v2 data = {};
++            data.uiSize = sizeof(data);
++            data.uiVersion = 2;
++            data.flags = flags;
++            data.iiFrameIdx = 0;
++
++            return context->m_pAntiLagAPI->UpdateAntiLagState( &data );
++        }
++        else
++        {
++            return E_NOINTERFACE;
++        }
++    }
++
++    inline HRESULT MarkEndOfFrameRendering( Context* context )
++    {
++        APIData_v2::Flags flags   = {};
++        flags.signalEndOfFrameIdx = 1;
++        return SetFrameGenParamsInternal( context, flags );
++    }
++
++    inline HRESULT SetFrameGenFrameType( Context* context, bool bInterpolatedFrame )
++    {
++        APIData_v2::Flags flags   = {};
++        flags.signalFgFrameType   = 1;
++        flags.isInterpolatedFrame = bInterpolatedFrame ? 1 : 0;
++        return SetFrameGenParamsInternal( context, flags );
++    }
++} // namespace AntiLag2DX12
++} // namespace AMD
+\ No newline at end of file
+diff --git a/sdk/src/backends/dx12/FrameInterpolationSwapchain/FrameInterpolationSwapchainDX12.cpp b/sdk/src/backends/dx12/FrameInterpolationSwapchain/FrameInterpolationSwapchainDX12.cpp
+index d952196..8c5ec5d 100644
+--- a/sdk/src/backends/dx12/FrameInterpolationSwapchain/FrameInterpolationSwapchainDX12.cpp
++++ b/sdk/src/backends/dx12/FrameInterpolationSwapchain/FrameInterpolationSwapchainDX12.cpp
+@@ -412,6 +412,10 @@ void presentToSwapChain(FrameinterpolationPresentInfo* presenter, PacingData* pa
+ 
+ }
+ 
++// Photic: must match screen_watch.h
++struct PhoticNote { uint32_t kind, made; int64_t begun, ready, target; };
++static const GUID IID_PhoticNote = { 0x2f0d9c1e, 0x7a43, 0x4b0b, { 0x9e, 0x55, 0x31, 0x6c, 0x0a, 0x8d, 0x42, 0xb7 } };
++
+ DWORD WINAPI presenterThread(LPVOID param)
+ {
+     FrameinterpolationPresentInfo* presenter = static_cast<FrameinterpolationPresentInfo*>(param);
+@@ -455,6 +459,9 @@ DWORD WINAPI presenterThread(LPVOID param)
+                         const PacingData::FrameInfo& frameInfo = entry.frames[frameType];
+                         if (frameInfo.doPresent)
+                         {
++                            PhoticNote note{ frameType, 0, 0, 0, 0 };   // Photic: for whoever watches the screen
++                            for (int i = 0; i < PacingData::FrameType::Real; i++) note.made += entry.frames[i].doPresent;
++                            QueryPerformanceCounter(reinterpret_cast<LARGE_INTEGER*>(&note.begun));
+                             compositeSwapChainFrame(presenter, &entry, frameType);
+ 
+                             // signal replacement buffer availability
+@@ -476,7 +483,10 @@ DWORD WINAPI presenterThread(LPVOID param)
+ 
+                             // pacing without composition
+                             waitForFenceValue(presenter->compositionFenceGPU, frameInfo.presentIndex);
++                            QueryPerformanceCounter(reinterpret_cast<LARGE_INTEGER*>(&note.ready));
+                             uint64_t targetQpc = presenter->previousPresentQpc + frameInfo.presentQpcDelta;
++                            note.target = targetQpc;
++                            presenter->swapChain->SetPrivateData(IID_PhoticNote, sizeof(note), &note);
+                             waitForPerformanceCount(targetQpc, qpcFrequency, timerCaps.wPeriodMin, presenter->hybridSpinTime);
+ 
+                             int64_t currentPresentQPC;
+@@ -584,10 +594,12 @@ DWORD WINAPI interpolationThread(LPVOID param)
+ 
+                     // set presentation time: reduce based on variance and subract safety margin so we don't lock on a framerate lower than necessary
+                     int64_t qpcSafetyMargin         = int64_t(qpcFrequency * presenter->safetyMarginInSec);
+-                    const int64_t conservativeAvg   = int64_t(frameTime.getAverage() * 0.5 - frameTime.getVariance() * presenter->varianceFactor);
++                    int steps = 1;  // Photic: the time between two real frames is shared by all frames on the way to the second
++                    for (int i = 0; i < PacingData::FrameType::Real; i++) steps += entry.frames[i].doPresent;
++                    if (steps < 2) steps = 2;
++                    const int64_t conservativeAvg   = int64_t(frameTime.getAverage() / steps - frameTime.getVariance() * presenter->varianceFactor * 2.0 / steps);
+                     const int64_t deltaToUse        = conservativeAvg > qpcSafetyMargin ? (conservativeAvg - qpcSafetyMargin) : 0;
+-                    entry.frames[PacingData::FrameType::Interpolated_1].presentQpcDelta = deltaToUse;
+-                    entry.frames[PacingData::FrameType::Real].presentQpcDelta           = deltaToUse;
++                    for (auto& frame : entry.frames) frame.presentQpcDelta = deltaToUse;
+                     previousDelta                                                       = deltaToUse;
+                     
+                     // schedule presents
+@@ -654,7 +666,7 @@ bool FrameInterpolationSwapChainDX12::verifyBackbufferDuplicateResources()
+                 }
+             }
+ 
+-            for (size_t i = 0; i < _countof(interpolationOutputs); i++)
++            for (size_t i = 0; i < size_t(kSets * madePerFrame); i++)
+             {
+                 // create interpolation output resource
+                 bufferDesc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+@@ -823,7 +835,7 @@ DXGI_SWAP_CHAIN_DESC1 FrameInterpolationSwapChainDX12::getInterpolationEnabledSw
+ 
+     // adjust swap chain descriptor to fit FI requirements
+     fiDesc.SwapEffect  = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+-    fiDesc.BufferCount = 3;
++    fiDesc.BufferCount = 4;
+     fiDesc.Flags = getInterpolationEnabledSwapChainFlags(fiDesc.Flags);
+ 
+     return fiDesc;
+@@ -993,6 +1005,14 @@ void FrameInterpolationSwapChainDX12::setFrameGenerationConfig(FfxFrameGeneratio
+             presentCallbackContext != inputPresentCallbackCtx || frameGenerationCallbackContext != config->frameGenerationCallbackContext)
+         {
+             waitForPresents();
++            int made = int((config->flags >> kMadeShift) & 7);
++            made     = made < 1 ? 1 : made > kMaxMade ? kMaxMade : made;
++            if (made != madePerFrame)
++            {
++                madePerFrame = made;
++                verifyBackbufferDuplicateResources();
++                for (auto& output : interpolationOutputs) output.availabilityFenceValue = 0;    // everything has been shown
++            }
+             presentCallback                = inputPresentCallback;
+             presentCallbackContext         = inputPresentCallbackCtx;
+             frameGenerationCallback        = config->frameGenerationCallback;
+@@ -1129,7 +1149,7 @@ bool FrameInterpolationSwapChainDX12::waitForPresents()
+ 
+ FfxResource FrameInterpolationSwapChainDX12::interpolationOutput(int index)
+ {
+-    index = interpolationBufferIndex;
++    index = interpolationBufferIndex + kSets * index;
+ 
+     FfxResourceDescription interpolateDesc = ffxGetResourceDescriptionDX12(interpolationOutputs[index].resource);
+     return ffxGetResourceDX12(interpolationOutputs[index].resource, interpolateDesc, nullptr, FFX_RESOURCE_STATE_UNORDERED_ACCESS);
+@@ -1351,9 +1371,11 @@ void FrameInterpolationSwapChainDX12::presentWithUiComposition(UINT SyncInterval
+     SafeRelease(dx12SwapchainBuffer);
+ }
+ 
+-void FrameInterpolationSwapChainDX12::dispatchInterpolationCommands(FfxResource* pInterpolatedFrame, FfxResource* pRealFrame)
++// Photic: returns how many frames were made.
++int FrameInterpolationSwapChainDX12::dispatchInterpolationCommands(FfxResource* pInterpolatedFrames, FfxResource* pRealFrame)
+ {
+-    FFX_ASSERT(pInterpolatedFrame);
++    int made = 0;
++    FFX_ASSERT(pInterpolatedFrames);
+     FFX_ASSERT(pRealFrame);
+     
+     const UINT             currentBackBufferIndex   = GetCurrentBackBufferIndex();
+@@ -1373,7 +1395,7 @@ void FrameInterpolationSwapChainDX12::dispatchInterpolationCommands(FfxResource*
+ 
+         presentInfo.interpolationQueue->Signal(presentInfo.interpolationFence, ++interpolationFenceValue);
+ 
+-        *pInterpolatedFrame = interpolationOutput();
++        pInterpolatedFrames[made++] = interpolationOutput();
+         frameInterpolationResetCondition = false;
+     }
+     else {
+@@ -1382,10 +1404,10 @@ void FrameInterpolationSwapChainDX12::dispatchInterpolationCommands(FfxResource*
+ 
+         FfxFrameGenerationDispatchDescription desc{};
+         desc.commandList = dx12CommandList;
+-        desc.outputs[0] = interpolationOutput();
++        for (int i = 0; i < madePerFrame; i++) desc.outputs[i] = interpolationOutput(i);
+         desc.presentColor = backbuffer;
+         desc.reset = frameInterpolationResetCondition;
+-        desc.numInterpolatedFrames = 1;
++        desc.numInterpolatedFrames = madePerFrame;
+         desc.backBufferTransferFunction = static_cast<FfxBackbufferTransferFunction>(backBufferTransferFunction);
+         desc.minMaxLuminance[0] = minLuminance;
+         desc.minMaxLuminance[1] = maxLuminance;
+@@ -1395,6 +1417,7 @@ void FrameInterpolationSwapChainDX12::dispatchInterpolationCommands(FfxResource*
+         if (frameGenerationCallback(&desc, frameGenerationCallbackContext) == FFX_OK)
+         {
+             interpolationCommandList->execute(true);
++            made = madePerFrame;    // a failed one must not be shown
+ 
+             presentInfo.interpolationQueue->Signal(presentInfo.interpolationFence, ++interpolationFenceValue);
+         }
+@@ -1404,12 +1427,13 @@ void FrameInterpolationSwapChainDX12::dispatchInterpolationCommands(FfxResource*
+         }
+ 
+         // reset condition if at least one frame was interpolated
+-        if (desc.numInterpolatedFrames > 0)
++        if (made > 0)
+         {
+             frameInterpolationResetCondition = false;
+-            *pInterpolatedFrame = interpolationOutput();
++            for (int i = 0; i < made; i++) pInterpolatedFrames[i] = interpolationOutput(i);
+         }
+     }
++    return made;
+ }
+ 
+ void FrameInterpolationSwapChainDX12::presentInterpolated(UINT SyncInterval, UINT)
+@@ -1420,8 +1444,8 @@ void FrameInterpolationSwapChainDX12::presentInterpolated(UINT SyncInterval, UIN
+     presentInfo.gameQueue->Signal(presentInfo.gameFence, ++gameFenceValue);
+     presentInfo.interpolationQueue->Wait(presentInfo.gameFence, gameFenceValue);
+ 
+-    FfxResource interpolatedFrame{}, realFrame{};
+-    dispatchInterpolationCommands(&interpolatedFrame, &realFrame);
++    FfxResource interpolatedFrames[kMaxMade]{}, realFrame{};
++    const int made = dispatchInterpolationCommands(interpolatedFrames, &realFrame);
+ 
+     EnterCriticalSection(&presentInfo.criticalSectionScheduledFrame);
+ 
+@@ -1447,11 +1471,11 @@ void FrameInterpolationSwapChainDX12::presentInterpolated(UINT SyncInterval, UIN
+     entry.currentFrameID                    = currentFrameID;
+ 
+     // interpolated
+-    PacingData::FrameInfo& fiInterpolated = entry.frames[PacingData::FrameType::Interpolated_1];
+-    if (interpolatedFrame.resource != nullptr)
++    for (int i = 0; i < made; i++)
+     {
++        PacingData::FrameInfo& fiInterpolated           = entry.frames[PacingData::FrameType::Interpolated_1 + i];
+         fiInterpolated.doPresent                        = true;
+-        fiInterpolated.resource                         = interpolatedFrame;
++        fiInterpolated.resource                         = interpolatedFrames[i];
+         fiInterpolated.interpolationCompletedFenceValue = interpolationFenceValue;
+         fiInterpolated.presentIndex                     = ++framesSentForPresentation;
+     }
+@@ -1471,7 +1495,7 @@ void FrameInterpolationSwapChainDX12::presentInterpolated(UINT SyncInterval, UIN
+     entry.replacementBufferFenceSignal  = framesSentForPresentation;
+     entry.numFramesToPresent            = UINT32(framesSentForPresentation - entry.numFramesSentForPresentationBase);
+ 
+-    interpolationOutputs[interpolationBufferIndex].availabilityFenceValue = entry.numFramesSentForPresentationBase + fiInterpolated.doPresent;
++    for (int i = 0; i < kMaxMade; i++) interpolationOutputs[interpolationBufferIndex + kSets * i].availabilityFenceValue = entry.numFramesSentForPresentationBase + made;
+ 
+     presentInfo.resetTimer              = frameInterpolationResetCondition;
+     presentInfo.scheduledInterpolations = entry;
+@@ -1673,7 +1697,7 @@ HRESULT STDMETHODCALLTYPE FrameInterpolationSwapChainDX12::Present(UINT SyncInte
+     // Unregister any potential command list
+     registeredInterpolationCommandLists[currentBackBufferIndex] = nullptr;
+     presentCount++;
+-    interpolationBufferIndex                                                   = presentCount % _countof(interpolationOutputs);
++    interpolationBufferIndex                                                   = presentCount % kSets;
+ 
+     //update active backbuffer and block when no buffer is available
+     replacementSwapBufferIndex = presentCount % gameBufferCount;
+diff --git a/sdk/src/backends/dx12/FrameInterpolationSwapchain/FrameInterpolationSwapchainDX12.h b/sdk/src/backends/dx12/FrameInterpolationSwapchain/FrameInterpolationSwapchainDX12.h
+index b4a9886..bd45d91 100644
+--- a/sdk/src/backends/dx12/FrameInterpolationSwapchain/FrameInterpolationSwapchainDX12.h
++++ b/sdk/src/backends/dx12/FrameInterpolationSwapchain/FrameInterpolationSwapchainDX12.h
+@@ -59,6 +59,8 @@ typedef struct PacingData
+     typedef enum FrameType
+     {
+         Interpolated_1,
++        Interpolated_2,
++        Interpolated_3,
+         Real,
+         Count
+     } FrameType;
+@@ -174,7 +176,10 @@ protected:
+ 
+     Dx12Commands*       registeredInterpolationCommandLists[FFX_FRAME_INTERPOLATION_SWAP_CHAIN_MAX_BUFFER_COUNT] = {};
+     ReplacementResource replacementSwapBuffers[FFX_FRAME_INTERPOLATION_SWAP_CHAIN_MAX_BUFFER_COUNT]  = {};
+-    ReplacementResource interpolationOutputs[2]                                                      = {};
++    // Photic: two sets that take turns, one picture for every made-up frame. How many are made comes in bits 24 to 26 of the flags.
++    static const int    kSets = 2, kMaxMade = PacingData::FrameType::Real, kMadeShift = 24;
++    ReplacementResource interpolationOutputs[kSets * kMaxMade]                                       = {};
++    int                 madePerFrame                                                                 = 1;
+     ReplacementResource uiReplacementBuffer                                                          = {};
+     int                 replacementSwapBufferIndex                                                   = 0;
+     int                 interpolationBufferIndex                                                     = 0;
+@@ -207,7 +212,7 @@ protected:
+     void presentPassthrough(UINT SyncInterval, UINT Flags);
+     void presentWithUiComposition(UINT SyncInterval, UINT Flags);
+ 
+-    void dispatchInterpolationCommands(FfxResource* pInterpolatedFrame, FfxResource* pRealFrame);
++    int  dispatchInterpolationCommands(FfxResource* pInterpolatedFrames, FfxResource* pRealFrame);
+     void presentInterpolated(UINT SyncInterval, UINT Flags);
+ 
+     bool verifyUiDuplicateResource();
+diff --git a/sdk/src/backends/dx12/ffx_dx12.cpp b/sdk/src/backends/dx12/ffx_dx12.cpp
+index 786f979..349c870 100644
+--- a/sdk/src/backends/dx12/ffx_dx12.cpp
++++ b/sdk/src/backends/dx12/ffx_dx12.cpp
+@@ -34,7 +34,7 @@
+ #include <limits> // std::numeric_limits
+ 
+ // Disable this to remove the dll load of PIX and PIX tracing
+-#define ENABLE_PIX_CAPTURES 1
++//#define ENABLE_PIX_CAPTURES 1
+ 
+ #if defined(ENABLE_PIX_CAPTURES)
+ // PIX instrumentation is only enabled if one of the preprocessor symbols USE_PIX, DBG, _DEBUG, PROFILE, or PROFILE_BUILD is defined.
+diff --git a/sdk/src/components/frameinterpolation/ffx_frameinterpolation.cpp b/sdk/src/components/frameinterpolation/ffx_frameinterpolation.cpp
+index a60ff6a..c79193b 100644
+--- a/sdk/src/components/frameinterpolation/ffx_frameinterpolation.cpp
++++ b/sdk/src/components/frameinterpolation/ffx_frameinterpolation.cpp
+@@ -928,7 +928,10 @@ FFX_API FfxErrorCode ffxFrameInterpolationDispatch(FfxFrameInterpolationContext*
+         contextPrivate->refreshPipelineStates = false;
+     }
+ 
+-    const bool bReset = (contextPrivate->dispatchCount == 0) || params->reset;
++    const uint32_t madeCount = params->madeCount ? params->madeCount : 1;
++    const bool     bFirst    = params->madeIndex == 0;
++    const bool     bLast     = params->madeIndex + 1 >= madeCount;
++    const bool     bReset    = (contextPrivate->dispatchCount == 0) || params->reset;
+ 
+     FFX_ASSERT_MESSAGE(!contextPrivate->asyncSupported || bReset || (params->frameID > contextPrivate->previousFrameID),
+                        "When async support is enabled, and the reset flag is not set, frame ID must increment in each dispatch");
+@@ -948,8 +951,10 @@ FFX_API FfxErrorCode ffxFrameInterpolationDispatch(FfxFrameInterpolationContext*
+     contextPrivate->constants.displaySizeRcp[1]     = 1.0f / params->displaySize.height;
+     contextPrivate->constants.upscalerTargetSize[0] = params->interpolationRect.width;
+     contextPrivate->constants.upscalerTargetSize[1] = params->interpolationRect.height;
+-    contextPrivate->constants.Mode                  = 0;
+-    contextPrivate->constants.Reset                 = bReset || bDisjointFrameID;
++    contextPrivate->constants.Mode                  = params->madeIndex;
++    contextPrivate->constants.moment                = float(params->madeIndex + 1) / float(madeCount + 1);
++    if (bFirst)     // the others go by the same previous frame
++        contextPrivate->constants.Reset             = bReset || bDisjointFrameID;
+     contextPrivate->constants.deltaTime             = params->frameTimeDelta;
+     contextPrivate->constants.HUDLessAttachedFactor = params->currentBackBuffer_HUDLess.resource ? 1 : 0;
+ 
+@@ -1195,7 +1200,8 @@ FFX_API FfxErrorCode ffxFrameInterpolationDispatch(FfxFrameInterpolationContext*
+             scheduleDispatch(contextPrivate, &contextPrivate->pipelineDebugView, displayDispatchSizeX, displayDispatchSizeY);
+         }
+ 
+-        // store current buffer
++        // store current buffer: after the last one, the others still need the previous frame
++        if (bLast)
+         {
+             FfxGpuJobDescription copyJobs[] = { {FFX_GPU_JOB_COPY} };
+             FfxResourceInternal  copySources[_countof(copyJobs)] = { contextPrivate->srvResources[FFX_FRAMEINTERPOLATION_RESOURCE_IDENTIFIER_CURRENT_INTERPOLATION_SOURCE] };
+diff --git a/sdk/src/components/frameinterpolation/ffx_frameinterpolation_private.h b/sdk/src/components/frameinterpolation/ffx_frameinterpolation_private.h
+index e4c67e8..4358bb7 100644
+--- a/sdk/src/components/frameinterpolation/ffx_frameinterpolation_private.h
++++ b/sdk/src/components/frameinterpolation/ffx_frameinterpolation_private.h
+@@ -76,7 +76,7 @@ typedef struct FrameInterpolationConstants
+ 
+     float    minMaxLuminance[2];
+     float    fTanHalfFOV;
+-    float   _pad1;
++    float    moment;     // Photic: 0 = previous frame, 1 = current frame
+ 
+     float   jitter[2];
+     float   motionVectorScale[2];

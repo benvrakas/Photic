@@ -1,0 +1,30 @@
+// Where water was lately (Wet.cs). Reach: how high the sea has stood at every place around the player, sinking slowly while no wave comes. Dry: for a few points in the box around each vehicle, the seconds since they were under water.
+#pragma kernel Reach
+#pragma kernel Dry
+#include "Sea.hlsl"
+#define N 256
+#define CELLS 64                                  // 2 across, 8 up, 4 along
+
+Texture2D<float2> _In; RWTexture2D<float2> _Out;  // how high the sea reached, and how high it stands now, above the still sea
+int4 _Window;                                     // middle of the map now and in the last picture, in points
+float4 _Set;                                      // metres a point, seconds (as many more as things dry faster), how high waves usually reach, 1 = there are waves
+int2 Place(uint2 id, int2 middle) { int2 corner = middle - N / 2; return corner + (((int2)id - corner) & (N - 1)); }
+
+[numthreads(8, 8, 1)]
+void Reach(uint3 id : SV_DispatchThreadID)
+{
+    int2 cell = Place(id.xy, _Window.xy); float2 at = (cell + 0.5) * _Set.x; bool known = all(cell >= _Window.zw - N / 2) && all(cell < _Window.zw + N / 2);
+    float now = SeaShift(at - SeaShift(at, _Set.x).xz, _Set.x).y, top = known ? _In[id.xy].x : _Set.z; // the crests lean, so look where the water here came from
+    top -= (max(top, 0) * 0.05 + 0.002) * _Set.y; _Out[id.xy] = float2(max(top, now), now);
+}
+
+RWStructuredBuffer<float> _Ages; float4x4 _CraftOut[4]; float4 _CraftLow[4], _CraftHigh[4]; // from the vehicle's own space to the world; its box, low w: 1 = there is one, high w: 1 = it was not here before
+float4 _Level;                                    // height of the still sea, 1 / metres of the map, its middle
+[numthreads(CELLS, 1, 1)]
+void Dry(uint3 id : SV_DispatchThreadID)
+{
+    uint who = id.x / CELLS, k = id.x % CELLS; if (_CraftLow[who].w <= 0) { _Ages[id.x] = 60; return; }
+    float3 share = float3(k & 1, (k >> 1 & 7) / 7.0, (k >> 4) / 3.0), at = mul(_CraftOut[who], float4(lerp(_CraftLow[who].xyz, _CraftHigh[who].xyz, share), 1)).xyz;
+    float2 off = abs(at.xz - _Level.zw) * _Level.y; float now = _Set.w > 0 && max(off.x, off.y) < 0.48 ? _In.SampleLevel(linearRepeatSampler, at.xz * _Level.y, 0).y : 0;
+    _Ages[id.x] = at.y - _Level.x < now ? 0 : _CraftHigh[who].w > 0 ? 60 : min(_Ages[id.x] + _Set.y, 60);
+}

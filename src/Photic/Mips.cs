@@ -10,10 +10,10 @@ namespace Photic
     {
         private static readonly Dictionary<(RenderTextureFormat, int), RenderTexture> _flat = new Dictionary<(RenderTextureFormat, int), RenderTexture>(); private static ComputeShader _maker; private static ComputeBuffer _left;
 
-        /// For four layers of a square texture, or as many as it has. Its size must be a power of two. first: the layer to begin at.
-        internal static void Make(CommandBuffer c, RenderTexture t, int first = 0)
+        /// For four layers of a square texture, or as many as it has. Its size must be a power of two. first: the layer to begin at. most: how many, when fewer follow.
+        internal static void Make(CommandBuffer c, RenderTexture t, int first = 0, int most = 4)
         {
-            int n = t.width, layers = Mathf.Min(t.volumeDepth, 4); var key = (t.format, n);
+            int n = t.width, layers = Mathf.Min(t.volumeDepth, most); var key = (t.format, n);
             if (!_flat.TryGetValue(key, out var whole) || whole == null)
             {
                 whole = new RenderTexture(n, n, 0, t.format, RenderTextureReadWrite.Linear) { name = "Photic layers to make smaller", dimension = TextureDimension.Tex2DArray, volumeDepth = 4, filterMode = FilterMode.Point, hideFlags = HideFlags.HideAndDontSave }; whole.Create(); _flat[key] = whole;

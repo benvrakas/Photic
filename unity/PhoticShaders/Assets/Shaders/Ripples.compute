@@ -1,11 +1,12 @@
 // The moving net of sunlight under the waves (caustics), and with it the beams in the water. Sends a grid of sun rays through the sea's surface, bends
 // each one by the slope it meets, and counts how many land where, at four depths. 1 = as much light as without waves.
-// Done twice: a fine map around the player (layers 0 to 3), and a wider one of coarser points (4 to 7) for the net of light further away.
+// Done twice: a fine map around the player (layers 0 to 3), and a wider one of coarser points (4 to 7) for the net of light further away. Layer 8 is the soft light far down (Deep).
 // A place on the map is where a ray would come in that runs the mean way below the sea, so the same map fits every depth. Read by Ripple() in cache.hlsli.
 #pragma kernel Clear
 #pragma kernel Cast
 #pragma kernel Count
 #pragma kernel Theirs
+#pragma kernel Deep
 #include "Sea.hlsl"
 #include "Foam.hlsl"
 
@@ -31,19 +32,22 @@ void Theirs(uint3 id : SV_DispatchThreadID)
 
 void Put(int2 at, uint slice, float share) { if (all(at >= 0) && all(at < N)) InterlockedAdd(_Landed[uint3(at, slice)], (uint)(share * 256 + 0.5)); }
 
+// Foam and bubbles throw light back up. The sea as a whole keeps its light, or there would be a bright ring where these maps end.
+float UnderFoam(float2 at, float metre)
+{
+    [branch] if (_FoamSet.w <= 0) return 1;
+    float4 foam = AllFoam(at, metre) * _SeaMore.w; float2 mean = _CapsAt.w > 0 ? _CapsFar.SampleLevel(trilinearRepeatSampler, 0.5, 10).xy * _SeaMore.w : 0;
+    float over = 1 - (1 - FoamOver(at - _FrothAt.xy, foam.x, foam.y, foam.z, metre)) * lerp(1, exp(-foam.w), 0.6); return (1 - _FoamSet.w * over) / (1 - _FoamSet.w * saturate(mean.x + 0.75 * OldMuch(mean.y * 0.6)));
+}
+
+float _WakeNet; // TRIAL(T-141): the waves of wakes count as this many times as steep as they are, or their V is lost in the net of the sea
 [numthreads(8, 8, 1)]
 void Cast(uint3 id : SV_DispatchThreadID)
 {
     float metre = _Middle.z; float2 off = ((float2)id.xy + 0.5 - RAYS / 2) * metre, at = _Middle.xy + off;
     float2 s[4]; [unroll] for (int i = 0; i < 4; i++) s[i] = _SeaSlope.SampleLevel(trilinearRepeatSampler, float3(at / _SeaSizes[i], i), max(0, log2(metre * 256 / _SeaSizes[i]))).xy;
-    float2 wake = 0; [branch] if (WakeEdge(at) > 0) wake = WakeSlope(at);
-    // Foam and bubbles throw light back up. The sea as a whole keeps its light, or there would be a bright ring where these maps end.
-    float light = 1;
-    [branch] if (_FoamSet.w > 0)
-    {
-        float4 foam = AllFoam(at, metre) * _SeaMore.w; float2 mean = _CapsAt.w > 0 ? _CapsFar.SampleLevel(trilinearRepeatSampler, 0.5, 10).xy * _SeaMore.w : 0;
-        float over = 1 - (1 - FoamOver(at - _FrothAt.xy, foam.x, foam.y, foam.z, metre)) * lerp(1, exp(-foam.w), 0.6); light = (1 - _FoamSet.w * over) / (1 - _FoamSet.w * saturate(mean.x + 0.75 * OldMuch(mean.y * 0.6)));
-    }
+    float2 wake = 0; [branch] if (WakeEdge(at) > 0) wake = WakeSlope(at) * _WakeNet;
+    float light = UnderFoam(at, metre);
     static const float depth[4] = { 1, 2.718, 7.389, 20.086 };
     // Waves of every size gather light best at a depth of their own. Below that the small ones only scatter it, and smear the net of the large ones into blurred spots. So they count for less, the deeper it is.
     static const float2 small[4] = { float2(1, 1), float2(1, 0.5), float2(1, 0.17), float2(0.6, 0.04) };
@@ -68,4 +72,19 @@ void Count(uint3 id : SV_DispatchThreadID, uint3 block : SV_GroupID, uint3 at : 
         float c = around[(at.y + y + 2) * 12 + at.x + x + 2]; few += c * max(0, 2 - abs(x)) * max(0, 2 - abs(y)); many += c * (3 - abs(x)) * (3 - abs(y));
     }
     few /= 16 * 256; many /= 81 * 256; _Ripples[id + uint3(0, 0, _First)] = min(lerp(many, few, saturate((many - 0.7) * 1.5)), 12);
+}
+
+// The light far down, where the net above is gone: only the long waves still gather light there, into soft patches about ten metres wide. In truth they are fainter than this, so the waves are taken to be steeper than they are
+// (_Steeper: the longest, those of 5 to 17 m). Cast onto ground 55 m down and counted like the rest.
+float2 _Steeper;
+[numthreads(8, 8, 1)]
+void Deep(uint3 id : SV_DispatchThreadID)
+{
+    float metre = _Middle.z; float2 off = ((float2)id.xy + 0.5 - RAYS / 2) * metre, at = _Middle.xy + off, mid = 0;
+    // The shorter of them are smoothed, or they would draw a fine net again.
+    [unroll] for (int y = -1; y <= 1; y++) [unroll] for (int x = -1; x <= 1; x++) mid += _SeaSlope.SampleLevel(trilinearRepeatSampler, float3((at + float2(x, y) * 2.4) / _SeaSizes.y, 1), 2).xy * ((2 - abs(x)) * (2 - abs(y)) / 16.0);
+    float2 slope = _SeaSlope.SampleLevel(trilinearRepeatSampler, float3(at / _SeaSizes.x, 0), 0).xy * _Steeper.x + mid * _Steeper.y;
+    float3 way = refract(_SunWay.xyz, normalize(float3(-slope.x, 1, -slope.y)), 1 / kDense); float2 bent = way.xz / max(-way.y, 0.1) - _SunMean.xz / max(-_SunMean.y, 0.1);
+    float2 to = (off + bent * 55) / metre + N / 2 - 0.5; int2 q = (int2)floor(to); float2 f = to - q; float light = UnderFoam(at, metre);
+    Put(q, 0, light * (1 - f.x) * (1 - f.y)); Put(q + int2(1, 0), 0, light * f.x * (1 - f.y)); Put(q + int2(0, 1), 0, light * (1 - f.x) * f.y); Put(q + 1, 0, light * f.x * f.y);
 }

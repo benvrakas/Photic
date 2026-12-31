@@ -6,6 +6,7 @@ Shader "Hidden/Photic/Illumination"
     CGINCLUDE
     #pragma target 5.0
     #include "UnityCG.cginc"
+    #include "Shine.hlsl"
     Texture2D _CameraDepthTexture, _CameraGBufferTexture0, _CameraGBufferTexture1, _CameraGBufferTexture2;
     Texture2D<float4> _PhoticSurface, _PhoticLight, _PhoticShine, _PhoticGlowing;
     float4 _PhoticSize; // size of the traced light, full size
@@ -21,15 +22,11 @@ Shader "Hidden/Photic/Illumination"
         if (d <= 0) return 0;
         return float4(LinearEyeDepth(d), normalize(_CameraGBufferTexture2.Load(int3(p, 0)).xyz * 2 - 1));
     }
-    // The game stores the shine colour multiplied by the strength of its highlight, which depends on the gloss. This takes that out again.
-    // Gloss runs out at 1; the shiniest things are taken to be twice as sharp as that.
     float3 ShineColor(int2 p, out float gloss)
     {
-        float4 s = _CameraGBufferTexture1.Load(int3(p, 0));
-        gloss = s.a;
+        float3 c = UnpackShine(_CameraGBufferTexture1.Load(int3(p, 0)), gloss);
         // Terrain, known by its alpha below 1, stores its shine in another way, and the game never shows a reflected image on it.
         if (_CameraGBufferTexture0.Load(int3(p, 0)).a < 0.99) { gloss = 0; return 0; }
-        float3 c = s.rgb * 50.2655 / ((gloss > 0.99 ? 128 : max(gloss * 64, 0.5)) + 2);
         if (max(c.r, max(c.g, c.b)) < 0.003) gloss = 0;
         // Some corals and plants have a shine colour far above 1. No surface gives back more than it gets, so what the base colour already returns is not there to be mirrored.
         return min(c, max(1 - _CameraGBufferTexture0.Load(int3(p, 0)).rgb, 0.04));
@@ -47,7 +44,7 @@ Shader "Hidden/Photic/Illumination"
             static const int2 around[8] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1) }; int2 q = clamp(p + around[i], 0, int2(_PhoticSize.zw) - 1);
             float4 s = Surface(q); if (abs(s.x - here.x) > 0.03 * here.x) continue; sum += s.yzw; count++;
         }
-        float len = saturate(length(sum) / count), power = gloss > 0.99 ? 256 : max(gloss * 128, 1), soft = len / max(len + power * (1 - len) * _PhoticSparkle, 1e-4); return min(gloss, power * soft / 128);
+        float len = saturate(length(sum) / count), power = max(gloss * 128, 1), soft = len / max(len + power * (1 - len) * _PhoticSparkle, 1e-4); return min(gloss, power * soft / 128);
     }
     // Gloss travels along as the length of the normal.
     float4 Shrink(float4 at : SV_Position) : SV_Target
@@ -89,7 +86,7 @@ Shader "Hidden/Photic/Illumination"
             t.light += float4(_PhoticLight.Load(int3(q, 0)).rgb, 1) * l; t.off += abs(h.x - depth) * l;
             if (gloss <= 0) continue;
             float4 s = _PhoticShine.Load(int3(q, 0));
-            if (s.a > 0) t.shine += float4(s.rgb, 1) * (w * pow(same, 8 + 120 * gloss) * exp(-8 * abs(s.a - gloss)) + 1e-6);
+            if (s.a > 0) t.shine += float4(s.rgb, 1) * (w * pow(same, 8 + 120 * saturate(gloss)) * exp(-8 * abs(s.a - gloss)) + 1e-6);
         }
         t.off = t.light.a > 0 ? t.off / t.light.a : 1e6;
         return t;
@@ -137,7 +134,7 @@ Shader "Hidden/Photic/Illumination"
     Guide Guides(float4 at : SV_Position)
     {
         Guide g; int2 p = at.xy; float4 s = Surface(p); g.diffuse = 0.5; g.specular = 0; g.normal = 0; g.hit = 65504; if (s.x <= 0) return g;
-        float gloss; float3 color = ShineColor(p, gloss), l, m; gloss = Calmer(p, gloss, s); float rough = gloss > 0 ? sqrt(sqrt(2 / ((gloss > 0.99 ? 256 : max(gloss * 128, 1)) + 2))) : 1; Light(p, l, m, g.hit); if (gloss <= 0) g.hit = 65504;
+        float gloss; float3 color = ShineColor(p, gloss), l, m; gloss = Calmer(p, gloss, s); float rough = gloss > 0 ? sqrt(sqrt(2 / (max(gloss * 128, 1) + 2))) : 1; Light(p, l, m, g.hit); if (gloss <= 0) g.hit = 65504;
         float2 uv = (p + 0.5) / _PhoticSize.zw; float3 view = normalize(_PhoticCorner.xyz + _PhoticRight.xyz * uv.x + _PhoticDown.xyz * uv.y);
         g.diffuse = float4(_CameraGBufferTexture0.Load(int3(p, 0)).rgb, 1); g.specular = float4(gloss > 0 ? AllShine(color, rough * rough, saturate(-dot(view, s.yzw))) : 0, 1); g.normal = float4(s.yzw, rough); return g;
     }

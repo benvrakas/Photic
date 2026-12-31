@@ -1,26 +1,24 @@
 diff --git a/ffx-api/src/ffx_provider.cpp b/ffx-api/src/ffx_provider.cpp
-index d7c0e64..812e705 100644
+index d7c0e64..b271c20 100644
 --- a/ffx-api/src/ffx_provider.cpp
 +++ b/ffx-api/src/ffx_provider.cpp
-@@ -22,8 +22,6 @@
+@@ -22,7 +22,6 @@
  
  #include "ffx_provider.h"
  
 -#include "ffx_provider_fsr2.h"
--#include "ffx_provider_fsr3upscale.h"
+ #include "ffx_provider_fsr3upscale.h"
  #include "ffx_provider_framegeneration.h"
  #include "ffx_provider_external.h"
- 
-@@ -41,8 +39,6 @@
- #endif // FFX_BACKEND_VK
+@@ -42,7 +41,6 @@
  
  static constexpr ffxProvider* providers[] = {
--    &ffxProvider_FSR3Upscale::Instance,
+     &ffxProvider_FSR3Upscale::Instance,
 -    &ffxProvider_FSR2::Instance,
      &ffxProvider_FrameGeneration::Instance,
  #ifdef FFX_BACKEND_DX12
      &ffxProvider_FrameGenerationSwapChain_DX12::Instance,
-@@ -74,6 +70,7 @@ struct ExternalProviderData
+@@ -74,6 +72,7 @@ struct ExternalProviderData
  void GetExternalProviders(ID3D12Device* device, uint64_t descType)
  {
      static IAmdExtFfxApi* apiExtension = nullptr;

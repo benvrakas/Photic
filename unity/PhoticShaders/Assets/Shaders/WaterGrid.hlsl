@@ -28,9 +28,15 @@ void At(float3 p, out float3 light, out float3 through)
         // Behind the last slice the water goes on as it was there.
         float before = end * pow(end / _VolumeDepth.x, -4 / _VolumeDepth.z); at.z = (_VolumeDepth.z - 4.5) / _VolumeDepth.z;
         float3 l = SumLightAt(at).rgb, t = _SumThrough.SampleLevel(linearClampSampler, at, 0).rgb;
-        float3 lost = max(t - through, 1e-7), more = pow(saturate(through / max(t, 1e-7)), (min(d, 5000) - end) / (end - before));
+        float3 more = pow(saturate(through / max(t, 1e-7)), (min(d, 5000) - end) / (end - before));
         // It keeps the haze it had there, but the haze goes on thickening.
-        if (_FarHaze.y > 0) { float a = far - (d - end) * each, on = min(d, 5000) - end, had = Haze(a); more *= exp(-max(Haze(a + on * each) - had - (had - Haze(a - (end - before) * each)) / (end - before) * on, 0)); }
-        light += max(light - l, 0) / lost * through * (1 - more); through *= more;
+        if (_FarHaze.y > 0) { float a = far - (d - end) * each, on = min(d, 5000) - end, had = Haze(a); more *= exp(-(1 - smoothstep(0.25, 0.5, p.y / max(far, 1e-3))) * max(Haze(a + on * each) - had - (had - Haze(a - (end - before) * each)) / (end - before) * on, 0)); }
+        // Light for each share of light lost. A view that leaves the water loses nothing in the last slices, and what is left there are rounding errors: divided by each other they were red, green or blue bars at the horizon (KI-95), as the haze makes them count in full.
+        // So a hundredth of the whole way counts as well, which decides where the last slices say nothing.
+        light += (max(light - l, 0) + 0.01 * light) / (max(t - through, 0) + 0.01 * (1 - through) + 0.005) * through * (1 - more);
+        through *= more;
     }
 }
+// The fog up to a place, without the beams of lamps. What the water mirrored by the surface looks like is taken from the fog in other directions and on parts of the way (Sea.shader, Glass.shader). The even light of the water can be,
+// but a lamp's beam stays where it is: it lights the clear water near the eye, too, and divided by the little that such water takes, it stood as a bright edge in the mirror (KI-85); from the horizon's row it was drawn up behind far plants (KI-87).
+void Even(float3 p, out float3 light, out float3 through, out float3 lamps) { At(p, light, through); lamps = light * saturate(_ByLamps / max(dot(light, float3(0.2126, 0.7152, 0.0722)), 1e-6)); light -= lamps; }

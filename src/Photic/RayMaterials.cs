@@ -74,10 +74,11 @@ namespace Photic
         {
             Texture Of(string name) => m.HasProperty(name) ? m.GetTexture(name) : null; o.Sharp = o.SharpGlow = o.SharpCap = -1;
             if (IsGround(m)) { bool capped = Capped(m); o.Sharp = TakeSharp(Of(capped ? "_SideTexture" : "_MainTex")); if (capped) o.SharpCap = TakeSharp(Of("_CapTexture")); return; }
+            if (o.CapAlbedo >= 0) o.SharpCap = TakeSharp(Of("_SpecTex"));
             if (o.Albedo >= 0) o.Sharp = TakeSharp(Of("_MainTex")); if (o.GlowMap >= 0 && (o.Ground & 8) == 0) o.SharpGlow = TakeSharp(Of("_Illum"));
         }
 
-        private class Entry { public float Size; public int Index, Uses; public string Name; public Material On; }
+        private class Entry { public float Size; public int Index, Uses; public string Name; public Material On; public Vector3 Shine; }
 
         private readonly Layers _albedo = new Layers(), _glow = new Layers();
         private readonly Dictionary<int, Entry> _entries = new Dictionary<int, Entry>();
@@ -164,9 +165,9 @@ namespace Photic
             if (_entries.TryGetValue(id, out var e)) { e.Uses++; return e.Index; }
             int at = _free.Count > 0 ? _free.Pop() : Count++;
             if (at >= Table.Length) Array.Resize(ref Table, Table.Length * 2);
-            Replaced.Found(m, alive); TextureSharpness.Found(m); RawShine.Found(m); GlowLevels.Found(m);
+            Replaced.Found(m, alive); TextureSharpness.Found(m); RawShine.Found(m); Glossy.Found(m); GlowLevels.Found(m);
             _entries[id] = new Entry { Index = at, Uses = 1, Size = size, On = m, Name = (IsGround(m) ? "Ground " : "") + m.name.Replace(" (Instance)", "") };
-            Table[at] = Convert(m); Soften(alive, creature, ref Table[at]); Sharpen(m, ref Table[at]);
+            Table[at] = Convert(m); if (!IsGround(m)) { _entries[id].Shine = ShineOf(m); Shine(_entries[id]); if ((Table[at].Ground & ThreeColours) != 0) _painted.Add(_entries[id]); } Soften(alive, creature, ref Table[at]); Sharpen(m, ref Table[at]);
             Table[at].Strength = GlowStrengths.Lit(_entries[id].Name); Table[at].Nearby = Nearby(size); Changed.Add(at);
             return at;
         }
@@ -177,9 +178,35 @@ namespace Photic
             if (--e.Uses > 0) return;
             _albedo.Drop(Table[e.Index].Albedo);
             _glow.Drop(Table[e.Index].GlowMap); DropSharp(Table[e.Index].Sharp); DropSharp(Table[e.Index].SharpGlow); DropSharp(Table[e.Index].SharpCap);
-            if ((Table[e.Index].Ground & 3) != 0) { _albedo.Drop(Table[e.Index].CapAlbedo); _glow.Drop(Table[e.Index].CapGlow); }
+            _albedo.Drop(Table[e.Index].CapAlbedo); ((Table[e.Index].Ground & ThreeColours) != 0 ? _albedo : _glow).Drop(Table[e.Index].CapGlow); _painted.Remove(e);
             _entries.Remove(materialId);
             _free.Push(e.Index);
+        }
+
+        // TRIAL(T-128) What a surface throws back by its shine. Metal has a dark colour of its own and lives from its shine: the alien buildings throw back about 4 % by their colour and 18 % by their shine.
+        // For rays it counts as light thrown everywhere, on average over all angles; the picture of the shine is CapAlbedo. See WithShine in scene.hlsli.
+        private static Vector3 ShineOf(Material m)
+        {
+            if (!HasShine(m)) return Vector3.zero; Color c = m.HasProperty("_SpecColor") ? m.GetColor("_SpecColor").linear : Color.white; float f = m.HasProperty("_Fresnel") ? m.GetFloat("_Fresnel") : 0, sum = 0;
+            for (int i = 0; i < 32; i++) { float facing = (i + 0.5f) / 32; sum += 2 * facing * Mathf.Pow(Mathf.Clamp01(1.25f - f * facing), 5) / 32; } // the game's own way from dull straight on to shiny at a flat angle
+            return new Vector3(c.r, c.g, c.b) * (sum * Glossy.Strength(m));
+        }
+        private static bool HasShine(Material m) => m.IsKeywordEnabled("MARMO_SPECMAP") && m.HasProperty("_SpecInt") && m.HasProperty("_SpecTex") && m.GetTexture("_SpecTex") != null;
+        private bool Shine(Entry e) { var s = e.Shine * Settings.RayShine; var t = new Vector4(s.x, s.y, s.z, 0); if (Table[e.Index].CapTint == t) return false; Table[e.Index].CapTint = t; return true; }
+        internal void ApplyShine() { foreach (var e in _entries.Values) if (e.On != null && !IsGround(e.On) && Shine(e)) Changed.Add(e.Index); }
+
+        // TRIAL(T-129) Vehicles and some base parts have three colours of paint, which the player can change at any time. CapGlow: the picture of where each goes; Cap.x and y: the second and third colour.
+        private const int ThreeColours = 1024;
+        private readonly List<Entry> _painted = new List<Entry>(); private float _repaint;
+        private static float Packed(Color c) { float P(float v) => Mathf.Round(Mathf.Pow(Mathf.Clamp01(v), 1 / 2.2f) * 255); return P(c.r) * 65536 + P(c.g) * 256 + P(c.b); }
+        private static bool Paint(Material m, ref NativeRays.Material o)
+        {
+            Vector4 tint = m.GetColor("_Color").linear; float two = Packed(m.GetColor("_Color2").linear), three = Packed(m.GetColor("_Color3").linear); if (o.Tint == tint && o.Cap.x == two && o.Cap.y == three) return false;
+            o.Tint = tint; o.Cap = new Vector4(two, three, 0, 0); return true;
+        }
+        internal void Repaint()
+        {
+            if (Time.unscaledTime < _repaint) return; _repaint = Time.unscaledTime + 0.5f; foreach (var e in _painted) if (e.On != null && Paint(e.On, ref Table[e.Index])) Changed.Add(e.Index);
         }
 
         private int _levels;
@@ -219,7 +246,7 @@ namespace Photic
         /// One of the layers the game paints over the ground, in exactly the same place.
         public static bool IsLayer(Material m) => m != null && IsGround(m) && m.HasProperty("_IsOpaque") && m.GetFloat("_IsOpaque") < 0.5f;
 
-        // TRIAL(T-85): what flowing lava gives off, in linear light. Its glow comes from a formula of eight moving pictures (Flow in Ground.hlsl). This is the mean of it over a large piece; it changes by 2 % at most
+        // What flowing lava gives off, in linear light. Its glow comes from a formula of eight moving pictures (Flow in Ground.hlsl). This is the mean of it over a large piece; it changes by 2 % at most
         // while the lava flows, so its light never flickers. The white picture as GlowMap only says that it glows.
         private static readonly Vector4 LavaGlow = new Vector4(0.52f, 0.038f, 0.004f, 1);
         // Terrain has its own shaders, with other names for everything. Its glow, such as that of lava, sits in a texture together with shine and gloss.
@@ -258,7 +285,7 @@ namespace Photic
         private NativeRays.Material Convert(Material m)
         {
             if (IsGround(m)) return ConvertGround(m);
-            var o = new NativeRays.Material { Albedo = -1, GlowMap = -1, Tint = Vector4.one, ST = new Vector4(1, 1, 0, 0) };
+            var o = new NativeRays.Material { Albedo = -1, GlowMap = -1, CapAlbedo = -1, CapGlow = -1, Tint = Vector4.one, ST = new Vector4(1, 1, 0, 0) };
             var main = m.HasProperty("_MainTex") ? m.GetTexture("_MainTex") : null;
             if (main != null)
             {
@@ -284,6 +311,11 @@ namespace Photic
                 if (both) { o.Ground |= 128; o.GlowTexture ^= m.GetInstanceID() * 31; o.CapAlbedo = o.CapGlow = -1; }
             }
             Emission(m, ref o);
+            if (HasShine(m)) o.CapAlbedo = _albedo.Take(m.GetTexture("_SpecTex"));
+            if (main != null && (o.Ground & (8 | 128)) == 0 && m.IsKeywordEnabled("UWE_3COLOR") && m.HasProperty("_Color3") && m.HasProperty("_MultiColorMask") && m.GetTexture("_MultiColorMask") != null && (o.CapGlow = _albedo.Take(m.GetTexture("_MultiColorMask"))) >= 0)
+            {
+                o.Ground |= ThreeColours; Paint(m, ref o);
+            }
             if (m.IsKeywordEnabled("MARMO_ALPHA_CLIP") || (m.HasProperty("_EnableCutOff") && m.GetFloat("_EnableCutOff") > 0))
                 o.Cutoff = Mathf.Max(0.05f, m.HasProperty("_Cutoff") ? m.GetFloat("_Cutoff") : 0.5f);
             if (o.Cutoff <= 0 && !Opaque(m)) o.Cutoff = 0.2f;

@@ -13,8 +13,8 @@ namespace Photic
     public static class StandIns
     {
         private struct Part { public Mesh Mesh; public Material[] Skins; public Matrix4x4 At; }
-        private class Kind { public int State; public Part[] Parts; public float Size; public UWE.IPrefabRequest Asked; } // state: 0 unknown, 1 asked for, 2 known, 3 nothing to draw
-        private class Cell { public Int3 Block, Id; public int Level, First, Count; public Vector3 Middle; public volatile bool Awake; public float Left; public bool Seen; } // Left: what is still to be seen of its stand-ins, 1 to 0. Seen: we know whether it is awake
+        private class Kind { public int State; public bool Room; public Bounds Shell; public Part[] Parts; public float Size; public UWE.IPrefabRequest Asked; } // state: 0 unknown, 1 asked for, 2 known, 3 nothing to draw
+        private class Cell { public Int3 Block, Id; public int Level, First, Count; public Vector3 Middle; public volatile bool Awake; public float Bare, Left; public bool Seen; } // Awake: the game has the real ones there, or there is no ground. Bare: when there was none last. Left: what is still to be seen of its stand-ins, 1 to 0. Seen: we know whether it is awake
         private class Shown { public int Cell; public Renderer[] Drawn; }
         private static Cell[] _cells; private static FarObjects.Thing[] _things; private static Kind[] _kinds; private static object _from;
         private static readonly Dictionary<int, Shown> _shown = new Dictionary<int, Shown>(); private static readonly Stack<MeshRenderer> _spare = new Stack<MeshRenderer>(); private static readonly List<int> _fading = new List<int>(), _gone = new List<int>();
@@ -23,6 +23,8 @@ namespace Photic
         public static Transform Root { get; private set; }
         private static readonly HashSet<int> _ours = new HashSet<int>(); internal static bool Has(int renderer) => _ours.Contains(renderer); // asking for the parent of every thing in the world took longer
         public static string State { get { int k = 0, none = 0; if (_kinds != null) foreach (var i in _kinds) if (i != null) { if (i.State == 2) k++; if (i.State == 3) none++; } return $"{_shown.Count} stand-ins of {_now?.Want.Count ?? 0} wanted, {k} kinds known, {none} without a model, {_asked} being loaded, {_now?.Cells.Count ?? 0} cells near, {_fading.Count} dissolving, chosen in {_now?.Ms ?? 0:0.0} ms on another thread"; } }
+        /// For tests: whether things of this kind have a model of ours at all.
+        public static bool Draws(int kind) => _kinds != null && kind < _kinds.Length && _kinds[kind].State == 2;
         /// For tests: where they stand.
         public static IEnumerable<Vector3> Places { get { foreach (var s in _shown) if (_cells[s.Value.Cell].Left >= 1) yield return _things[s.Key].At; } }
         public static int Count => _shown.Count; public static bool Settled => _now != null && _asked == 0 && _at >= _now.Want.Count && _fading.Count == 0;
@@ -69,6 +71,8 @@ namespace Photic
         private static Choice Choose(Vector3 eye, float reach, float least)
         {
             var clock = System.Diagnostics.Stopwatch.StartNew(); var c = new Choice(); var ask = new Dictionary<int, float>();
+            var rooms = new List<(Matrix4x4 To, Bounds Shell)>(); for (int i = 0; i < _cells.Length; i++) if ((_cells[i].Middle - eye).magnitude <= reach + 160) for (int k = _cells[i].First; k < _cells[i].First + _cells[i].Count; k++) if (_kinds[_things[k].Kind].Room) { ref var t = ref _things[k]; rooms.Add((Matrix4x4.TRS(t.At, t.Turn, t.Scale).inverse, _kinds[t.Kind].Shell)); }
+            bool InRoom(Vector3 p) { foreach (var r in rooms) if (r.Shell.Contains(r.To.MultiplyPoint3x4(p))) return true; return false; }
             for (int i = 0; i < _cells.Length; i++)
             {
                 var cell = _cells[i]; float d = (cell.Middle - eye).magnitude; if (d > reach + 60) continue; c.Cells.Add(i); if (cell.Awake && cell.Left <= 0) continue;
@@ -76,7 +80,7 @@ namespace Photic
                 {
                     ref var t = ref _things[k]; float far = (t.At - eye).magnitude; if (far > reach) continue; var kind = _kinds[t.Kind];
                     if (kind.State == 0) { if (!ask.TryGetValue(t.Kind, out float was) || far < was) ask[t.Kind] = far; continue; }
-                    if (kind.State != 2) continue; float size = kind.Size * Mathf.Max(Mathf.Abs(t.Scale.x), Mathf.Max(Mathf.Abs(t.Scale.y), Mathf.Abs(t.Scale.z))); if (size < far * least) continue; c.Want.Add(k); c.Set.Add(k);
+                    if (kind.State != 2) continue; float size = kind.Size * Mathf.Max(Mathf.Abs(t.Scale.x), Mathf.Max(Mathf.Abs(t.Scale.y), Mathf.Abs(t.Scale.z))); if (size < far * least || rooms.Count > 0 && InRoom(t.At)) continue; c.Want.Add(k); c.Set.Add(k);
                 }
             }
             c.Ask.AddRange(ask.Keys); c.Ask.Sort((a, b) => ask[a].CompareTo(ask[b])); c.Want.Sort((a, b) => (_things[a].At - eye).sqrMagnitude.CompareTo((_things[b].At - eye).sqrMagnitude)); c.Ms = clock.Elapsed.TotalMilliseconds; return c;
@@ -90,6 +94,8 @@ namespace Photic
             {
                 if (_look >= near.Count) _look = 0; int i = near[_look++]; var cell = _cells[i]; bool awake = false;
                 if (blocks.TryGetValue(cell.Block, out var b)) { var c = Get(b, cell.Id, cell.Level); awake = c != null && IsAwake(c); }
+                // TRIAL(T-124): the ground ends as near as 350 m on one side of the player. Beyond it they hung in the air. The game keeps ground that goes for 1.5 s more, and ground that comes needs its time to appear.
+                if (!awake) { if (!ViewDistance.HasGround(cell.Middle)) cell.Bare = Time.unscaledTime; awake = cell.Bare > 0 && Time.unscaledTime - cell.Bare < Settings.FadeIn; }
                 cell.Seen = true; if (awake == cell.Awake) continue; cell.Awake = awake;
                 if (awake) { if (!Any(cell)) cell.Left = 0; else if (!_fading.Contains(i)) _fading.Add(i); } else { _fading.Remove(i); cell.Left = 1; Fade(i, 1); _next = 0; }
             }
@@ -112,6 +118,10 @@ namespace Photic
             _asked = 0; for (int i = 0; i < _kinds.Length; i++) if (_kinds[i].State == 1) { if (Known(_kinds[i])) _next = 0; else _asked++; }
             foreach (int i in _now.Ask) { if (_asked >= 3) return; var k = _kinds[i]; if (k.State != 0) continue; k.Asked = UWE.PrefabDatabase.GetPrefabAsync(FarObjects.KindOf(i)); k.State = 1; _asked++; }
         }
+        // TRIAL(T-121): decided by "air-inside:gun". What has such a shell is a room. The game loads the outer walls first (level 3, which has no stand-ins) and the rooms last; as stand-ins the rooms stood there alone, lit by the sun, and one saw into the base from outside. So rooms get none, nor does what stands in them.
+        // Rooms of the aliens hold shells on this layer that only tell the game what hides what; its camera never draws them. As stand-ins they were drawn, and their shader's colour is a distance over a number that can be 0:
+        // endless brightness, which the bloom spread to a big white patch (KI-81).
+        private static readonly int Occluder = LayerMask.NameToLayer("Occluder");
         private static bool Known(Kind k)
         {
             if (k.Asked != null && k.Asked.MoveNext()) return false; GameObject o = null; bool there = k.Asked != null && k.Asked.TryGetPrefab(out o); k.Asked = null; if (!there || o == null) { k.State = 3; return true; }
@@ -123,11 +133,12 @@ namespace Photic
             }
             foreach (var r in o.GetComponentsInChildren<MeshRenderer>(true))
             {
+                if (r.gameObject.layer == Occluder) { var shell = r.GetComponent<MeshFilter>(); if (shell == null || shell.sharedMesh == null) continue; var to = home * r.transform.localToWorldMatrix; var wide = shell.sharedMesh.bounds; for (int c = 0; c < 8; c++) { var p = to.MultiplyPoint3x4(wide.center + Vector3.Scale(wide.extents, new Vector3((c & 1) * 2 - 1, (c >> 1 & 1) * 2 - 1, (c >> 2) * 2 - 1))); if (!k.Room) { k.Room = true; k.Shell = new Bounds(p, Vector3.zero); } else k.Shell.Encapsulate(p); } continue; }
                 if (skip.Contains(r) || !r.enabled) continue; bool on = true; for (var t = r.transform; t != null && t != o.transform; t = t.parent) on &= t.gameObject.activeSelf; var f = r.GetComponent<MeshFilter>(); if (!on || f == null || f.sharedMesh == null) continue;
                 var skins = r.sharedMaterials; bool solid = skins.Length > 0; foreach (var m in skins) solid &= m != null && RayMaterials.IsSolid(m); if (!solid) continue; bool alive = Replaced.IsAlive(r); foreach (var m in skins) { Replaced.Found(m, alive); RawShine.Found(m); TextureSharpness.Found(m); GlowLevels.Found(m); }
                 var at = home * r.transform.localToWorldMatrix; parts.Add(new Part { Mesh = f.sharedMesh, Skins = skins, At = at }); var b = f.sharedMesh.bounds; var here = new Bounds(at.MultiplyPoint3x4(b.center), Vector3.Scale(b.size, at.lossyScale)); if (parts.Count == 1) all = here; else all.Encapsulate(here);
             }
-            k.Parts = parts.ToArray(); k.Size = all.size.magnitude; k.State = parts.Count > 0 ? 2 : 3; return true;
+            k.Parts = parts.ToArray(); k.Size = all.size.magnitude; k.State = parts.Count > 0 && !k.Room ? 2 : 3; return true;
         }
 
         // ---- In the world ----

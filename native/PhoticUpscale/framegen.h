@@ -30,6 +30,7 @@ namespace framegen
 
 namespace fsr
 {
-    struct Settings { ID3D12Resource *color, *depth, *motion, *output; float jitterX, jitterY, deltaMs, motionX, motionY, nearest, farthest, tall, sharpness; uint32_t smallW, smallH, fullW, fullH; bool reset; };
+    struct Settings { ID3D12Resource *color, *depth, *motion, *output; float jitterX, jitterY, deltaMs, motionX, motionY, nearest, farthest, tall, sharpness; uint32_t smallW, smallH, fullW, fullH; bool reset, own; };  // own: the built-in FSR 3, even if AMD's signed files are there
+    bool Load(const wchar_t* folder, bool withSigned); bool Ready();
     uint32_t Draw(ID3D12GraphicsCommandList* list, ID3D12Device* device, const Settings& s, bool& made);   // 0 = fine
 }

@@ -75,7 +75,7 @@ namespace Photic
             public Vector4 Depth, Fog, Ambient, Sun, Air;
             public fixed float Water[12]; public fixed float Light[12]; public fixed int Moved[12];
             public Vector4 Fit, Tune; public fixed float Clouds[KickedUp.Most * 12];
-            public fixed int Silt[8]; public fixed float SiltStep[8]; public fixed float Movers[192]; public fixed float Ask[256]; public Vector4 SiltLook; public fixed int Sediment[12]; public Vector4 Other; public fixed float Rooms[132 * 4]; // Rooms.cs; Silt.cs, EffectLight.cs; the last is filled in on the card's side
+            public fixed int Silt[8]; public fixed float SiltStep[8]; public fixed float Movers[192]; public fixed float Ask[256]; public Vector4 SiltLook; public fixed int Sediment[12]; public Vector4 Other; public fixed float Rooms[132 * 4]; public fixed uint Bare[4]; // Rooms.cs; RayLamps.cs; Silt.cs, EffectLight.cs; the last is filled in on the card's side
             public IntPtr SumLight, SumThrough, FitLoss, FitGlow, LightHere, PointsOut, NewWater0, NewWater1, NewWater2, NewSediment; public fixed int NewSedimentAt[4]; // Sediment.cs
         }
 
@@ -299,7 +299,7 @@ namespace Photic
         public static Stats GetStats() { Stats s; SNM_GetStats(&s); return s; }
 
         /// What the card's time is measured for. The first four run in the plugin, the others in commands that Unity records.
-        public enum Part { Rays, Smoothing, SeaRays, GlassRays, Sky, Waves, GlassDrawing, LightDrawing, Air, Wet }
+        public enum Part { Rays, Smoothing, SeaRays, GlassRays, Sky, Waves, GlassDrawing, LightDrawing, Air, Wet, WetGlass, Rain }
         /// Milliseconds the card needed for a part in one of the last frames; 0 when it did not run.
         public static float Ms(in Stats s, Part part) { fixed (double* p = s.Part) return (float)p[(int)part]; }
         /// Marks where a part begins or ends in commands for Unity. The plugin sees the odd number of groups and reads the clock there instead.

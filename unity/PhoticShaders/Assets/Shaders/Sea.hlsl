@@ -44,12 +44,13 @@ float4 AllFoam(float2 at, float wide)
     float4 f = Froth(at); float lane = saturate(f.w * 1.5); return float4(sum.x + f.x, sum.y * 0.6 + f.y * _SeaMore.z * (1 - lane), f.y * lane, f.z);
 }
 
+#include "Calm.hlsl"
 // Where a point of the still sea has gone. wide: metres between the points that are asked for; smaller waves are left out.
 float3 SeaShift(float2 at, float wide)
 {
     float3 sum = 0;
     [unroll] for (int i = 0; i < 4; i++) sum += _SeaShift.SampleLevel(trilinearRepeatSampler, float3(at / _SeaSizes[i], i), max(0, log2(wide * 256 / _SeaSizes[i]) + 0.5)).xyz;
-    sum.y += WakeUp(at) * _WakeAt.w * WakeEdge(at) * saturate(2.5 - wide * 2); return sum;
+    sum *= 1 - Enclosed(at); sum.y += WakeUp(at) * _WakeAt.w * WakeEdge(at) * saturate(2.5 - wide * 2); return sum;
 }
 #ifdef UNITY_CG_INCLUDED // compute shaders know no camera
 // Close to the surface the picture can be half in the water. p: a point right in front of the lens. How far it is above the water; 0 when the camera is not close.
@@ -62,6 +63,7 @@ float LensAbove(float3 p)
         - (p.x - eye.x) * (LensWater(eye + float2(r, 0)) - LensWater(eye - float2(r, 0))) / (2 * r) - (p.z - eye.y) * (LensWater(eye + float2(0, r)) - LensWater(eye - float2(0, r))) / (2 * r);
 }
 #endif
+#include "Roof.hlsl"
 // Rings of raindrops: every little square has one drop at a time, each at its own place and moment.
 float4 _Weather;      // how hard it rains, seconds, strength of the spray, metres kept free in front of the eye
 float3 Hash3(float3 p) { p = frac(p * float3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yxz + 33.33); return frac((p.xxy + p.yxx) * p.zyx); }
@@ -77,7 +79,7 @@ float2 RainSlope(float2 at)
     }
     return sum * 0.55;
 }
-struct SeaSkin { float3 normal; float rough, fresh, old, worn, bubbles; }; // rough: how much the slopes that can't be seen vary; foam, worn: old foam in the lane of a hull; bubbles below the surface
+struct SeaSkin { float3 normal; float rough, fresh, old, worn, bubbles, open; }; // rough: how much the slopes that can't be seen vary; foam, worn: old foam in the lane of a hull; bubbles below the surface
 SeaSkin SeaAt(float2 at)
 {
     float4 s = 0, froth = Froth(at), quiet = 1 - saturate(froth.w) * float4(0, 0.15, 0.55, 0.8); float2 sq = 0, caps = Caps(at), away = FrothFar(at); // stirred water is smooth
@@ -86,6 +88,7 @@ SeaSkin SeaAt(float2 at)
         float3 uv = float3(at / _SeaSizes[i], i); float4 k = _SeaSlope.Sample(sampler_SeaSlope, uv); s += k * quiet[i];
         sq += max(0, _SeaSpread.Sample(sampler_SeaSlope, uv).xy - k.xy * k.xy) * (quiet[i] * quiet[i]);
     }
-    if (WakeEdge(at) > 0) { s.xy += WakeSlope(at); if (_Weather.x > 0) { float near = saturate(1.4 - distance(at, _WakeAt.xy) / 25); if (near > 0) s.xy += RainSlope(at) * near; sq += _Weather.x * 0.012 * (1 - near * 0.7); } }
-    SeaSkin o; o.normal = normalize(float3(-s.x / max(0.3, 1 + s.z), 1, -s.y / max(0.3, 1 + s.w))); o.rough = 0.5 * (sq.x + sq.y); o.fresh = caps.x + froth.x; float lane = saturate(froth.w * 1.5); o.old = caps.y + away.y + froth.y * _SeaMore.z * (1 - lane); o.worn = froth.y * lane + away.x * 0.7; o.bubbles = froth.z + caps.x * 0.5 + away.x * 0.4; return o;
+    float open = 1 - Enclosed(at); [branch] if (open < 1) { s *= open; sq *= open * open; caps *= open; away *= open; s.xy += StillSlope(at, distance(at, _WakeAt.xy)) * (1 - open); } // no wind in there
+    if (WakeEdge(at) > 0) { s.xy += WakeSlope(at); if (_Weather.x > 0) { float near = saturate(1.4 - distance(at, _WakeAt.xy) / 25); if (near > 0 && Sheltered(float3(at.x, _SeaMore.x, at.y))) near = 0; else { if (near > 0) s.xy += RainSlope(at) * near; sq += _Weather.x * 0.012 * (1 - near * 0.7); } } }
+    SeaSkin o; o.open = open; o.normal = normalize(float3(-s.x / max(0.3, 1 + s.z), 1, -s.y / max(0.3, 1 + s.w))); o.rough = 0.5 * (sq.x + sq.y); o.fresh = caps.x + froth.x; float lane = saturate(froth.w * 1.5); o.old = caps.y + away.y + froth.y * _SeaMore.z * (1 - lane); o.worn = froth.y * lane + away.x * 0.7; o.bubbles = froth.z + caps.x * 0.5 + away.x * 0.4; return o;
 }

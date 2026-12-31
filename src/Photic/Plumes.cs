@@ -49,7 +49,7 @@ namespace Photic
             foreach (var pair in _taken)
             {
                 var t = pair.Value; if (t.System == null || t.Renderer == null || (t.System.transform.position - eye).sqrMagnitude > Far * Far * 1.3f) { Return(t); _gone.Add(pair.Key); continue; }
-                if (!t.Renderer.enabled || !t.Renderer.gameObject.activeInHierarchy) continue; int n = t.System.particleCount; if (n == 0) continue; if (_read.Length < n) _read = new ParticleSystem.Particle[n * 2]; n = t.System.GetParticles(_read);
+                if (!t.Renderer.enabled || t.Renderer.forceRenderingOff /* dust of animals that silt stands in for (CreatureDust.cs) */ || !t.Renderer.gameObject.activeInHierarchy) continue; int n = t.System.particleCount; if (n == 0) continue; if (_read.Length < n) _read = new ParticleSystem.Particle[n * 2]; n = t.System.GetParticles(_read);
                 var main = t.System.main; var place = t.System.transform; bool world = main.simulationSpace == ParticleSystemSimulationSpace.World; if (main.simulationSpace == ParticleSystemSimulationSpace.Custom && main.customSimulationSpace != null) place = main.customSimulationSpace; float scale = Scale(t.System, main);
                 for (int i = 0; i < n; i++)
                 {

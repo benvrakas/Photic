@@ -33,18 +33,22 @@ float3 WorldAt(uint2 id, float depth)
     return eye.xyz + (corner.xyz + right.xyz * uv.x + down.xyz * uv.y) * depth;
 }
 
-// The surface at a pixel: distance and normal. Gloss is what the game stores: 0 = no reflections, 1 = as sharp as it can tell.
+// The surface at a pixel: distance and normal. Gloss: 0 = no reflections, 4 = as sharp as it gets, see Shine.hlsl.
 float4 SurfaceAt(uint2 id, out float gloss)
 {
     float4 g = Surface[id]; float l = length(g.yzw);
-    gloss = g.x > 0 && sky.w > 0 ? saturate(l - 1) : 0;
+#ifdef NO_RAYS
+    gloss = 0; // the game draws its own reflections
+#else
+    gloss = g.x > 0 && sky.w > 0 ? max(l - 1, 0) : 0;
+#endif
     g.yzw /= max(l, 1e-4);
     return g;
 }
 float4 SurfaceAt(uint2 id) { float gloss; return SurfaceAt(id, gloss); }
 
-// The game's highlights follow a power of the angle: 128 * gloss. Its gloss runs out at 1, so the shiniest things are taken to be sharper than that.
-float Power(float gloss) { return gloss > 0.99 ? 256 : max(gloss * 128, 1); }
+// The game's highlights follow a power of the angle: 128 * gloss.
+float Power(float gloss) { return max(gloss * 128, 1); }
 float3 ReflectAround(float3 view, float3 n, float power, inout uint s)
 {
     float c = pow(1 - Rand(s) * 0.97, 1 / (power + 2)), q = sqrt(max(0, 1 - c * c)), a = Rand(s) * 6.2831853;
@@ -118,6 +122,9 @@ void Feed(float3 p, float3 n, float outside, inout uint s)
         float3 light = DirectLight(p, n, outside, s, false), dir = Around(n, s);
         Hit h = Trace(p, dir, 2, reach.y);
         float3 next = p + dir * h.dist + h.normal * 0.01;
+#ifdef NO_RAYS
+        float3 around = Surroundings(p, dir, 1); light += h.dist < 0 ? around : around * (1 - h.clear); // light from open water and the sky, as in Gather
+#endif
         if (h.dist >= 0) light += (h.glow * Boost(h) + h.albedo * CachedLight(next, h.normal, s)) * h.clear;
         Remember(p, n, light, s);
         if (h.dist < 0) return;
@@ -181,15 +188,14 @@ void Compare(uint2 id : SV_DispatchThreadID)
     Out[id] = float4(h.dist < 0 ? -1 : h.dist / length(view), g.x, h.instance, g.x);
 }
 #ifdef NO_RAYS
-// The mode Voxel: one bounce, the rest from the light cache. The game draws its own lamps, sun and reflections.
+// The mode Voxel: one bounce, the rest from the light cache. The game draws its own lamps, sun and reflections. A ray that meets nothing brings the light of the open water or the sky, so corners and caves get less of it; the game's even light is off for that (Illumination.Adjust).
 [numthreads(8, 8, 1)]
 void Gather(uint2 id : SV_DispatchThreadID, uint2 block : SV_GroupID, uint me : SV_GroupIndex)
 {
     WeighSpots(block, me);
     if (id.x >= width || id.y >= height) return;
     float gloss; float4 g = SurfaceAt(id, gloss);
-    Work[kStraightRaw][id] = 0; Work[kSun][id] = 0;
-    if (g.x <= 0) { Work[kRaw][id] = 0; Work[kShineRaw][id] = 0; return; }
+    if (g.x <= 0) { Work[kRaw][id] = 0; return; }
     uint s = id.x + id.y * width;
     s = Next(s) + frame;
     s = Next(s);
@@ -199,16 +205,15 @@ void Gather(uint2 id : SV_DispatchThreadID, uint2 block : SV_GroupID, uint me : 
     for (int i = 0; i < count; i++)
     {
         float3 dir = Around(n, s);
-        float3 from = start; float before; Hit h = TraceWet(from, dir, 1, reach.x, before);
-        if (h.dist < 0) continue;
+        float3 from = start, around = Surroundings(start, dir, 1); float before; Hit h = TraceWet(from, dir, 1, reach.x, before);
+        if (h.dist < 0) { sum += around; continue; }
         float3 at = from + dir * h.dist + h.normal * 0.01;
         float3 l = (h.glow * Boost(h) * (before > 0 ? 1 : ByChance(h)) + h.albedo * CachedLight(at, h.normal, s)) * h.clear;
         // A quarter of the pixels follow the light further and feed the cache.
         if (i == 0 && ((id.x & 1) + (id.y & 1) * 2) == (frame & 3)) Feed(at, h.normal, Instances[h.instance].indoors ? 0 : 1, s);
-        sum += l * min(1, brightest / max(Bright(l), 1e-6));
+        sum += l * min(1, brightest / max(Bright(l), 1e-6)) + around * (1 - h.clear);
     }
     Work[kRaw][id] = float4(Sane(sum / count + AimedLight(start, n, s)), 0);
-    Work[kShineRaw][id] = 0;
 }
 #endif
 
@@ -295,6 +300,7 @@ float3 Aimed(float3 p, float3 n, inout uint s, out float3 dir, out float far)
     return Bright(l) > 1e-5 ? l : 0;
 }
 
+static const int kUsual = 4; // bounces that High has
 [numthreads(8, 8, 1)]
 void Paths(uint2 id : SV_DispatchThreadID, uint2 block : SV_GroupID, uint me : SV_GroupIndex)
 {
@@ -315,6 +321,8 @@ void Paths(uint2 id : SV_DispatchThreadID, uint2 block : SV_GroupID, uint me : S
     // What a mirror shows is lit by small glowing things too, and rays that leave it by chance hardly ever find those. So it aims at them as well, as every point of the picture does.
     // The list is weighed for places around the picture's point, so this fades out for what is mirrored from further away.
     float aim = 0;
+    // With fewer bounces than usual the last hit takes all of its light from the memory, with every further bounce in it. Where that knows nothing or would show its cells (mirrors, corners, leaves), the path goes on.
+    bool recalls = false; int furthest = max(bounces, kUsual);
     [loop] while (true)
     {
         float3 at = start, facing = n, thin = 0; float out_ = outside; bool sun = false, ends = false;
@@ -339,8 +347,12 @@ void Paths(uint2 id : SV_DispatchThreadID, uint2 block : SV_GroupID, uint me : S
                 float3 clear_ = h.clear * way; got += carry * around * (1 - clear_); carry *= clear_;
                 p += dir * h.dist + h.normal * 0.01;
                 got += carry * h.glow * (k > 0 ? Boost(h) * (mirror && k == 1 ? 1 - aim * (1 - ByChance(h)) : 1) : mirror ? ShineBoost(h, power) : Boost(h) * (before > 0 ? 1 : ByChance(h)));
-                carry *= h.albedo; at = p; facing = h.normal; thin = h.thin; out_ = Instances[h.instance].indoors ? 0 : 1; sun = true;
+                carry *= h.albedo; at = p; recalls = furthest > bounces && k + 1 >= bounces && !(mirror && k == 0) && !any(h.thin > 0) && h.dist > CellSize(p) && Known(p, h.normal); facing = h.normal; thin = h.thin; out_ = Instances[h.instance].indoors ? 0 : 1; sun = true;
             }
+        }
+        if (!ends)
+        {
+            if (phase == 2 && recalls) { got += carry * CachedLight(at, facing, s); ends = true; }
         }
         if (!ends)
         {
@@ -352,7 +364,7 @@ void Paths(uint2 id : SV_DispatchThreadID, uint2 block : SV_GroupID, uint me : S
                 if (mirror && k == 0 && aim > 0) { float3 to; float away; float3 a = Aimed(at, facing, s, to, away); if (any(a > 0) && Clear(at, to, PointReach(away))) l += a * aim; }
                 got += carry * l; float keep = min(0.95, Most(carry) * 2);
                 if (k > 0) { if (Rand(s) >= keep) ends = true; else carry /= keep; }
-                if (!ends) { dir = Around(facing, s); if (++k >= bounces) ends = true; before = 0; way = 1; known = false; }
+                if (!ends) { dir = Around(facing, s); if (++k >= furthest) ends = true; before = 0; way = 1; known = false; }
             }
         }
         if (phase == 2)
@@ -440,7 +452,11 @@ Then LookBack(float3 p, float z, float3 n, float alike)
         float4 h = SHAPE(kThen)[q];
         if (h.x <= 0 || abs(h.x - z) > 0.03 * z + 0.02 || dot(h.yzw, n) < alike) continue;
         float w = (o.x ? f.x : 1 - f.x) * (o.y ? f.y : 1 - f.y);
+#ifdef NO_RAYS
+        t.light += LIGHT(kThen)[q] * w; t.spread += SPREAD(kThen)[q] * w; t.sum += w; t.off += abs(h.x - z) * w;
+#else
         t.light += LIGHT(kThen)[q] * w; t.shine += SHINE(kThen)[q] * w; t.spread += SPREAD(kThen)[q] * w; t.straight += STRAIGHT(kThen)[q] * w; float4 seen = VIS(kThen)[q]; if (seen.y > 0) { t.vis += seen * w; asked += w; } t.sum += w; t.off += abs(h.x - z) * w;
+#endif
     }
     if (t.sum > 0.01) { t.light /= t.sum; t.shine /= t.sum; t.spread /= t.sum; t.straight /= t.sum; t.vis /= max(asked, 1e-6); t.off /= t.sum; }
     return t;
@@ -475,12 +491,10 @@ void Temporal(uint2 id : SV_DispatchThreadID)
         spread.xy = lerp(t.spread.xy, spread.xy, 1 / frames);
     }
     if (Broken(float4(light, 0)) || Broken(float4(spread.xy, 0, 0))) { light = 0; spread.xy = 0; frames = 1; }
-    // For ray reconstruction the light keeps its grain, but not the points that are far brighter than what is usual here: the network takes those for real things when the picture moves. TRIAL(T-71): "usual * 6", "usualShine * 6" and "beside * 1.5"
+    // For ray reconstruction the light keeps its grain, but not the points that are far brighter than what is usual here: the network takes those for real things when the picture moves.
     float3 give = light;
     if (waves.w > 0)
     {
-        // What was usual before this picture. A ray that finds a lamp once in a hundred pictures would raise its own limit otherwise, and stand there as a white dot.
-        float usual = t.sum > 0.01 ? t.spread.x : 1e6;
         if (frames < 6)
         {
             // Just came into view: nothing to remember, so ask the neighbours.
@@ -491,24 +505,22 @@ void Temporal(uint2 id : SV_DispatchThreadID)
                 float w = pow(saturate(dot(g.yzw, h.yzw)), 16) * exp(-abs(dot(WorldAt(q, h.x) - world, g.yzw)) / (0.01 * g.x + 0.01)); float3 c = Work[kRaw][q].rgb; near += float4(c, 1) * w; float e = Bright(c); bb += e * e * w;
             }
             light = lerp(near.rgb / near.a, light, frames / 6); spread.xy = lerp(float2(Bright(near.rgb / near.a), bb / near.a), spread.xy, frames / 6);
-            usual = max(t.sum > 0.01 ? usual : 0, Bright(near.rgb / near.a));
         }
-        float3 fresh = Work[kRaw][id].rgb; float cap = spread.x + 2 * sqrt(max(0, spread.y - spread.x * spread.x)) + 1e-4; cap = min(cap, usual * 6 + 0.01); give = fresh * min(1, cap / max(Bright(fresh), 1e-6));
+        float3 fresh = Work[kRaw][id].rgb; float cap = spread.x + 2 * sqrt(max(0, spread.y - spread.x * spread.x)) + 1e-4; give = fresh * min(1, cap / max(Bright(fresh), 1e-6));
     }
     LIGHT(kNow)[id] = float4(light, frames);
+#ifndef NO_RAYS
     float4 straight = Work[kStraightRaw][id];
     if (straight.a > 0)
     {
         // What was here before only counts as far as the neighbours still see it, or a passing headlight leaves its light behind.
-        float3 mean = 0, sq = 0; float cnt = 0, beside = 0;
+        float3 mean = 0, sq = 0; float cnt = 0;
         for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++)
         {
             int2 q = clamp(int2(id) + int2(x, y), 0, int2(width, height) - 1);
             if (Surface[q].x <= 0) continue;
-            float3 c = Work[kStraightRaw][q].rgb; mean += c; sq += c * c; cnt++; if ((x || y) && abs(x) < 2 && abs(y) < 2) beside = max(beside, Bright(c));
+            float3 c = Work[kStraightRaw][q].rgb; mean += c; sq += c * c; cnt++;
         }
-        // A single point far brighter than all around it is a lamp met by a very unlikely ray. The blur between neighbours hides it, but ray reconstruction gets the light without that blur.
-        if ((flags & 4) && cnt > 6) { float4 own = straight; straight.rgb *= min(1, (beside * 1.5 + 0.002) / max(Bright(straight.rgb), 1e-6)); mean -= own.rgb - straight.rgb; sq -= own.rgb * own.rgb - straight.rgb * straight.rgb; }
         mean /= max(cnt, 1); float3 dev = sqrt(max(0, sq / max(cnt, 1) - mean * mean)) * 1.5 + mean * 0.05;
         if (t.sum > 0.01 && t.straight.a > 0)
         {
@@ -531,12 +543,16 @@ void Temporal(uint2 id : SV_DispatchThreadID)
         VIS(kNow)[id] = Sane(vis);
     }
     else VIS(kNow)[id] = 0;
+#endif
     // How grainy is it still? Unknown for new pixels, so assume very.
     float grain = max(0, spread.y - spread.x * spread.x) / frames;
     if (frames < 4) grain = max(grain, spread.y + 1e-4);
     Work[kSmooth][id] = float4(give, grain);
 
     spread.zw = 0;
+#ifdef NO_RAYS
+    SPREAD(kNow)[id] = spread;
+#else
     float4 shine = 0; float shineGrain = 0; float3 giveShine = 0;
     if (gloss > 0)
     {
@@ -559,7 +575,7 @@ void Temporal(uint2 id : SV_DispatchThreadID)
             float3 c = x2 || y2 ? Work[kShineRaw][q].rgb : shine.rgb; mean += c; sq += c * c; cnt++;
         }
         mean /= cnt; float3 dev = sqrt(max(0, sq / cnt - mean * mean)) * 3 + mean * 0.1;
-        float sb = Bright(shine.rgb), sframes = 1, usualShine = Bright((mean * cnt - shine.rgb) / max(cnt - 1, 1)); giveShine = shine.rgb; if (t.sum > 0.01 && t.shine.a > 0) usualShine = max(usualShine, t.spread.z);
+        float sb = Bright(shine.rgb), sframes = 1; giveShine = shine.rgb;
         spread.zw = float2(sb, sb * sb);
         if (t.sum > 0.01 && t.shine.a > 0)
         {
@@ -570,12 +586,13 @@ void Temporal(uint2 id : SV_DispatchThreadID)
         shine.a = sframes;
         shineGrain = max(0, spread.w - spread.z * spread.z) / sframes;
         if (sframes < 4) shineGrain = max(shineGrain, spread.w + 1e-4);
-        if (waves.w > 0) { float cap = spread.z + 2 * sqrt(max(0, spread.w - spread.z * spread.z)) + 1e-4; cap = min(cap, usualShine * 6 + 0.01); giveShine *= min(1, cap / max(sb, 1e-6)); }
+        if (waves.w > 0) { float cap = spread.z + 2 * sqrt(max(0, spread.w - spread.z * spread.z)) + 1e-4; giveShine *= min(1, cap / max(sb, 1e-6)); }
     }
     shine = Sane(shine); if (Broken(spread)) spread = 0;
     SHINE(kNow)[id] = shine;
     SPREAD(kNow)[id] = spread;
     Work[kShineSmooth][id] = float4(waves.w > 0 && gloss > 0 ? Sane(float4(giveShine, 0)).rgb : shine.rgb, shineGrain);
+#endif
 }
 
 // Share of the sun at a pixel, blended with its neighbours over as much ground as the shadow's edge is wide there. Hard edges stay hard.
@@ -600,7 +617,12 @@ float SunSeen(uint2 id, float4 g)
 void Smooth(uint2 id : SV_DispatchThreadID)
 {
     if (id.x >= width || id.y >= height) return;
-    float gloss; float4 g = SurfaceAt(id, gloss), here = Work[readFrom][id], shineHere = Work[SHINEOF(readFrom)][id];
+    float gloss; float4 g = SurfaceAt(id, gloss), here = Work[readFrom][id];
+#ifdef NO_RAYS
+    float4 shineHere = 0;
+#else
+    float4 shineHere = Work[SHINEOF(readFrom)][id];
+#endif
     float4 result = 0, shine = 0;
     if (flags & 4) { result = here; shine = shineHere; }
     else if (g.x > 0)
@@ -614,7 +636,7 @@ void Smooth(uint2 id : SV_DispatchThreadID)
             grain += float2(Work[readFrom][q].a, gloss > 0 ? Work[SHINEOF(readFrom)][q].a : 0) * w; gw += w;
         }
         grain = max(grain / gw, 0);
-        float b = Bright(here.rgb), sb = Bright(shineHere.rgb), power = lerp(32, 400, gloss);
+        float b = Bright(here.rgb), sb = Bright(shineHere.rgb), power = lerp(32, 400, saturate(gloss));
         float3 p = WorldAt(id, g.x);
         float flat = 1 / (0.005 * g.x * stepSize + 0.01);
         float3 sum = 0, shineSum = 0; float2 sumGrain = 0, all = 0;
@@ -638,6 +660,11 @@ void Smooth(uint2 id : SV_DispatchThreadID)
         result = all.x > 1e-6 ? float4(sum / all.x, sumGrain.x / (all.x * all.x)) : here;
         shine = all.y > 1e-6 ? float4(shineSum / all.y, sumGrain.y / (all.y * all.y)) : shineHere;
     }
+#ifdef NO_RAYS
+    if (stepSize == 1) LIGHT(kNow)[id].rgb = result.rgb; // next frame builds on the slightly smoothed light
+    if (last) { result.rgb *= strength.x; if (g.x > 0) result.rgb += Hint(WorldAt(id, g.x), Bright(result.rgb)); Out[id] = float4(result.rgb, g.x); ShineOut[id] = 0; }
+    else Work[writeTo][id] = result;
+#else
     if (stepSize == 1 && waves.w <= 0) { LIGHT(kNow)[id].rgb = result.rgb; if (gloss < 0.5) SHINE(kNow)[id].rgb = shine.rgb; } // next frame builds on the slightly smoothed light
     if (last)
     {
@@ -660,6 +687,7 @@ void Smooth(uint2 id : SV_DispatchThreadID)
     }
     if (last) { Out[id] = float4(result.rgb, waves.w > 0 ? Work[kShineRaw][id].a : g.x); ShineOut[id] = float4(shine.rgb, gloss); }
     else { Work[writeTo][id] = result; Work[SHINEOF(writeTo)][id] = shine; }
+#endif
 }
 
 // The slow, nearly correct answer to compare the light with: whole light paths, no cache, no limits, no smoothing, added up while the camera stands still.

@@ -10,7 +10,7 @@ A graphics overhaul for Subnautica: path traced light, a simulated ocean, volume
 - **Water:** turbidity per region, light beams, marine snow, and silt that swirls, spreads through caves and settles again.
 - **Sky:** clouds, storms, lightning, haze, sea mist and rain.
 - **Materials:** ground with real depth, glass that bends the view, eyeshine and glittering scales.
-- **Picture:** DLSS and FSR upscaling (you add the files of NVIDIA or AMD yourself, the menu leads you to them), FSR frame generation and HDR output.
+- **Picture:** FSR 3 upscaling and frame generation, DLSS and FSR 4 (you add the files of NVIDIA or AMD yourself, the menu leads you to them), and HDR output.
 - **Menu (F9):** presets, a search and a slider for almost everything. Most effects can be switched back to the game's own, one by one. F10 turns the whole mod off and on.
 
 ## What it needs

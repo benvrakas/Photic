@@ -25,7 +25,7 @@ namespace Photic
         public struct Stats { public double GpuMs; public uint Drawn, Failed, Created; public int LastError; public uint Markers, NoState; }
 
         [DllImport(Dll, CharSet = CharSet.Unicode)] private static extern int SNU_Start(string dlls, string data);
-        [DllImport(Dll, CharSet = CharSet.Unicode)] private static extern int SNU_StartFsr(string folder);
+        [DllImport(Dll, CharSet = CharSet.Unicode)] private static extern int SNU_StartFsr(string folder, int withSigned);
         [DllImport(Dll)] private static extern int SNU_CanRebuild();
         [DllImport(Dll)] private static extern IntPtr SNU_Job(ref Job j);
         [DllImport(Dll)] private static extern IntPtr SNU_RenderEvent();
@@ -71,17 +71,16 @@ namespace Photic
             PrintLog(); Plugin.Log.LogInfo("DLSS ray reconstruction: " + (CanRebuild ? "works" : "not available")); return CanRebuild;
         }
 
-        /// FSR upscaling goes the same way, and works on any card with DirectX 12.
+        /// FSR upscaling goes the same way, and works on any card with DirectX 12. FSR 3 is built in. If the player has added AMD's two signed files, those are used: they bring FSR 4 for the cards that can do it.
         public static bool FsrWorks { get; private set; }
-        private static bool _triedFsr;
+        private static bool _triedFsr, _withSigned;
         public static bool StartFsr()
         {
-            if (_triedFsr) return FsrWorks;
-            if (!ExtraFiles.HasFsr) return false;
-            _triedFsr = true;
+            bool signed = ExtraFiles.HasSignedFsr; if (_triedFsr && (_withSigned || !signed)) return FsrWorks; // they may be put there while the game runs
+            _triedFsr = true; _withSigned = signed;
             try
             {
-                FsrWorks = SNU_StartFsr(Folder) == 1;
+                FsrWorks = SNU_StartFsr(Folder, signed ? 1 : 0) == 1;
                 if (FsrWorks) { _marker = Plugin.Shader<ComputeShader>("UpscaleMarker.compute"); _event = SNU_RenderEvent(); }
             }
             catch (Exception e) { Plugin.Log.LogInfo(e.Message); }

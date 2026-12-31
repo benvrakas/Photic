@@ -1,5 +1,5 @@
 // Small drops of water in the air, for the spray and the rain in Sea.shader: soft discs or streaks, lit by the sun and the sky.
-Texture2D _SkyMap, _CameraDepthTexture; SamplerState linearClampSampler; float3 _UweFogWsLightDirection; float4 _UweFogLightColor;
+Texture2D _SkyMap, _CameraDepthTexture; SamplerState linearClampSampler; float3 _UweFogWsLightDirection; float4 _UweFogLightColor, _Strike, _StrikeFrom; // _Strike: lightning, too short for the picture of the sky
 struct D { float4 at : SV_Position; float2 uv : TEXCOORD0; nointerpolation float4 light : TEXCOORD1; float depth : TEXCOORD2; nointerpolation float soft : TEXCOORD3; };
 // along: from the tail to the head of a streak, in metres; 0 = round
 D Place(D o, uint v, float3 p, float size, float3 along, float cover, bool soft)
@@ -11,7 +11,7 @@ D Place(D o, uint v, float3 p, float size, float3 along, float cover, bool soft)
     if (any(along != 0)) { float4 b = mul(UNITY_MATRIX_VP, float4(p + along, 1)); if (b.w < 0.1) return o; float2 d = (b.xy / b.w - a.xy / a.w) * pixels * 0.5; float l = length(d); if (l > 0.01) way = d / l; reach = max(wide, l * 0.5); }
     float2 off = (float2(way.y, -way.x) * c.x * wide + way * c.y * reach) / pixels * 2; o.at = float4(a.xy + off * a.w, a.zw); o.uv = c; o.depth = a.w; o.soft = soft;
     float3 eye = normalize(p - _WorldSpaceCameraPos); float against = pow(saturate(dot(eye, -_UweFogWsLightDirection)), 6); // drops shine when the sun is behind them
-    o.light = float4(_SkyMap.SampleLevel(linearClampSampler, 0.5, 5).rgb * 0.8 + _UweFogLightColor.rgb * (0.18 + 0.9 * against), cover * share); return o;
+    o.light = float4(_SkyMap.SampleLevel(linearClampSampler, 0.5, 5).rgb * 0.8 + _UweFogLightColor.rgb * (0.18 + 0.9 * against) + _Strike.rgb * (0.06 + 0.7 * pow(saturate(dot(eye, _StrikeFrom.xyz)), 6)), cover * share); return o;
 }
 float4 Colour(D i)
 {

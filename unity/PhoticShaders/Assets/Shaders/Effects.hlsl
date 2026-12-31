@@ -23,7 +23,7 @@ struct Out { float4 none : SV_Target0; float4 sum : SV_Target1; float4 weight : 
 // For the game's way to lay see-through things over each other in any order.
 Out Lay(float4 c, float2 bend, float z)
 {
-    Out o; o.none = 0; float w = 1 + _WBOIT_WeightToggle * (c.a * clamp(exp2(-z * _WBOIT_WeightSharpness * 1.442695), 0.01, 1) - 1);
+    Out o; o.none = 0; float w = (1 + _WBOIT_WeightToggle * (c.a * clamp(exp2(-z * _WBOIT_WeightSharpness * 1.442695), 0.01, 1) - 1)) * _Front;
     o.sum = float4(c.rgb * (c.a * w), c.a); o.weight = float4(w * c.a, bend, 0); return o;
 }
 #ifdef FLAT
@@ -68,14 +68,22 @@ Out Frag(V i)
     float3 p = i.at - _WorldSpaceCameraPos, through = 1; float far = length(p);
     if (_FxOn.x > 0)
     {
-        float3 n = 0;
+        float3 n = 0; float puff = 0, shade = 1;
         if (_FxTiles.z > 0)
         {
             // Out from the middle of the puff, in the world: found from how the distance to the middle changes from pixel to pixel, so it is right however the picture is turned.
             float2 q = frac(i.uv * _FxTiles.xy) * 2 - 1; float r = min(dot(q, q), 1); float2 gx = ddxUv * _FxTiles.xy * 2, gy = ddyUv * _FxTiles.xy * 2; float3 px = ddx(i.at), py = ddy(i.at);
             float3 out1 = px * (dot(q, gx) / max(dot(px, px), 1e-12)) + py * (dot(q, gy) / max(dot(py, py), 1e-12)); n = out1 * (sqrt(r) / max(length(out1), 1e-6)) - p / max(far, 1e-3) * sqrt(1 - r); n *= 0.9;
+            if (_SmokeLow.w > 0 && i.at.y > _FxSunFade.w)
+            {
+                // Billows: smoke that is thicker a little towards the sun than here lies in its shade.
+                puff = length(px) / max(length(gx), 1e-6); float3 to = -_FxSunDir.xyz; float2 step1 = (ddxUv * (dot(to, px) / max(dot(px, px), 1e-12)) + ddyUv * (dot(to, py) / max(dot(py, py), 1e-12))) * (puff * 0.07);
+                float2 u = uv * _MainTex_ST.xy + _MainTex_ST.zw + _FxB.z * frac(t * _MainTex_Speed.xy), dx = ddxUv * _MainTex_ST.xy * 2, dy = ddyUv * _MainTex_ST.xy * 2; float4 a = tex2Dgrad(_MainTex, u, dx, dy), b = tex2Dgrad(_MainTex, u + step1 * _MainTex_ST.xy, dx, dy);
+                shade = clamp(1 + (a.a - b.a) * 2.5, 0.4, 1.7);
+                float in1; InSmoke(i.at, in1); c.rgb = lerp(c.rgb, sqrt(max(c.rgb, 0)) * 1.1, in1); // the game's colour is that of the finished, nearly black picture; what soot throws back is more, or light and shade would not show on it
+            }
         }
-        c.rgb *= LightOn(i.at, p, n, 1 - c.a, 1, max(_FxTiles.w, 1)); c.rgb = BehindWater(c.rgb, i.at, p, through);
+        c.rgb *= LightOn(i.at, p, n, 1 - c.a, shade, max(_FxTiles.w, 1), puff); c.rgb = BehindWater(c.rgb, i.at, p, through);
     }
     if (_FxB.x > 0) c.a *= saturate(10 - 0.08 * far);
 

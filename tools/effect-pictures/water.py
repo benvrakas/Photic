@@ -3,7 +3,7 @@
 # Writes <out>/<name>.npz: frames (count, size, size, 4): slope across, slope up, share of fine white spray, cover; move (count, size/4, size/4, 2): in widths of the picture per frame.
 #   python water.py <out folder> [name ...]
 import sys, os, numpy as np, numba as nb
-from scipy.ndimage import gaussian_filter, zoom
+from scipy.ndimage import gaussian_filter, map_coordinates
 SIZE = 512
 
 def smooth(rng, p, scale, n=3):                       # smooth noise at places p (k, 2): a few random waves of each length
@@ -53,31 +53,6 @@ def drawn(T, H, T2):                                    # thickness, height of t
     gy, gx = np.gradient(H); z = 1 / np.sqrt(1 + gx * gx + gy * gy); cover = np.clip(T * 2.2, 0, 1); small = lambda a: a.reshape(SIZE, 2, SIZE, 2).mean((1, 3)); ca = small(cover) + 1e-6
     return np.stack([small(-gx * z * cover) / ca, small(-gy * z * cover) / ca, small(1 - np.exp(-T2)), ca], -1)
 
-def jets(seed, frames=24, count=150, bits=2200000, kind='lump', fine=60000):
-    # A large splash: fingers of water shot out at different speeds, thin sheets between neighbours, breaking into drops from the tips inwards; spray flies off the tips. As make(), a formula of place and time.
-    rng = np.random.default_rng(seed); S = SIZE * 2; full = kind == 'lump'; a = np.sort(rng.uniform(0, 2 * np.pi, count) if full else np.clip(rng.normal(np.pi / 2, 0.33, count), 0.7, np.pi - 0.7))
-    way = np.stack([np.cos(a), np.sin(a)], 1); fast = (0.30 + 0.60 * rng.beta(1.6, 2.2, count)) * (1 + 0.28 * smooth(rng, way, 2.5, 2)); fast *= 1.0 if full else 1.75; base = rng.normal(0, 0.05, (count, 2)) + (0 if full else np.array([0, -0.86])); base[:, 0] *= 1 if full else 3
-    thick = 0.012 * rng.lognormal(0, 0.35, count); j = rng.choice(count, bits, p=thick ** 1.5 / (thick ** 1.5).sum()); u = rng.uniform(0, 1, bits) ** 0.8; web = rng.uniform(size=bits) < 0.30; n = (j + 1) % count; m = np.where(web, rng.uniform(0, 1, bits), 0); m = np.where(np.abs(np.angle(np.exp(1j * (a[n] - a[j])))) > 0.35, 0, m)
-    sag = 1 - 0.55 * 4 * m * (1 - m); go_ = (way[j] * (fast[j] * (1 - m))[:, None] + way[n] * (fast[n] * m)[:, None]) * sag[:, None]; from_ = base[j] * (1 - m)[:, None] + base[n] * m[:, None]
-    side = rng.normal(size=(bits, 2)) * (thick[j] * np.where(m > 0, 0.25, 0.42) * (1.25 - 0.85 * u) * (1 + 0.5 * np.sin(u * 40 + j)))[:, None]
-    # Drops: along each finger and in the sheets, larger near the middle.
-    N = 5200; pick = rng.integers(0, bits, N); key = np.stack([(j + m) * 0.35, u * 6], 1); near = nearest(key, key[pick]); mass = np.bincount(near, minlength=N) / bits * N; size = np.cbrt(np.clip(mass, 0.03, 5)) * 0.0062 * rng.lognormal(0, 0.45, N); pinch = 0.10 + 0.55 * (1 - u[pick]) * rng.uniform(0.5, 1.2, N) + rng.uniform(0, 0.12, N); off = rng.normal(0, 1, (N, 2)) * rng.gamma(1.3, 0.05, N)[:, None]
-    ball = rng.normal(size=(bits, 3)); ball *= (rng.uniform(0, 1, bits) ** (1 / 3) / np.linalg.norm(ball, axis=1))[:, None]; wind = [np.random.default_rng(seed + 1), np.random.default_rng(seed + 2)]; bend = np.stack([smooth(w, from_ + go_ * u[:, None], 4, 2) for w in wind], 1) * 0.05
-    def place(k, t): g = 1 - np.exp(-2.6 * t) + 0.10 * t; p = from_[k] + go_[k] * (u[k] * g * 1.08)[:, None] + bend[k] * t; p[:, 1] -= (0.22 if full else 0.75) * t * t; return p
-    fk = rng.integers(0, bits, fine * 3); fk = fk[np.argsort(-u[fk] + rng.uniform(0, 0.5, len(fk)))][:fine]; fb = rng.uniform(0.02, 0.6, fine); fv = go_[fk] * rng.uniform(0.1, 0.9, fine)[:, None] + rng.normal(0, 1, (fine, 2)) * rng.gamma(1.4, 0.05, fine)[:, None]; fs = rng.gamma(1.5, 0.35, fine)
-    out = np.zeros((frames, SIZE, SIZE, 4), np.float32); move = np.zeros((frames, SIZE // 4, SIZE // 4, 2), np.float32); last = None; every = np.arange(bits)
-    for f in range(frames + 1):
-        t = (f + 0.6) / frames; k = step(0, 0.13, t - pinch[near])[:, None]; dt = np.maximum(t - pinch[near], 0)[:, None]; p = place(every, t) + side * (1 + 1.5 * t); q = place(pick, t)[near] + off[near] * dt + ball[:, :2] * size[near][:, None]; p = p * (1 - k) + q * k
-        if last is not None:
-            g = SIZE // 4; mm = np.zeros((3, g, g)); px, py = (last[:, 0] * 0.5 + 0.5) * g, (last[:, 1] * 0.5 + 0.5) * g
-            for i, w in enumerate((np.ones(bits), p[:, 0] - last[:, 0], p[:, 1] - last[:, 1])): splat(mm[i], px[::3], py[::3], w[::3])
-            mm = [gaussian_filter(z, 1.5) + 0.002 * gaussian_filter(z, 12) for z in mm]; move[f - 1] = np.stack([mm[1], mm[2]], -1) / (mm[0][..., None] + 1e-9) * 0.5
-        if f == frames: break
-        last = p.copy(); T = np.zeros((S, S)); splat(T, (p[:, 0] * 0.5 + 0.5) * S, (p[:, 1] * 0.5 + 0.5) * S, np.full(bits, (S * S / 4) / bits)); T = gaussian_filter(T, 1.3); T2 = np.zeros((S, S)); on = t > fb; d = (t - fb[on])[:, None]; tip = place(fk[on], t)
-        for back in (0, 0.006, 0.012): x = tip + fv[on] * (d - back); x[:, 1] -= 0.3 * d[:, 0] ** 2; splat(T2, (x[:, 0] * 0.5 + 0.5) * S, (x[:, 1] * 0.5 + 0.5) * S, fs[on] * np.exp(-1.1 * d[:, 0]) / 3)
-        out[f] = drawn(T, np.sqrt(T) * 0.045 * S / 2, gaussian_filter(T2, 0.8) * 1.2 + gaussian_filter(T2, 6) * 0.9)
-    return out, move
-
 def make(seed, frames=24, holes=70, bits=1500000, kind='lump', fine=26000, grow=1.0):
     rng = np.random.default_rng(seed); S = SIZE * 2                       # drawn at twice the size
     i = np.arange(bits); a = i * 2.399963229728653 % (2 * np.pi); r = np.sqrt((i + 0.5) / bits); p = np.stack([r * np.cos(a), r * np.sin(a)], 1)
@@ -116,8 +91,33 @@ def make(seed, frames=24, holes=70, bits=1500000, kind='lump', fine=26000, grow=
         out[f] = drawn(T, H, T2)
     return out, move
 
+def torn(src, seed, sheets=11, frames=18, kind='lump'):
+    # A large splash: many torn sheets (make) of all sizes, each on a way of its own, thrown out of one place, and the fine spray between them.
+    rng=np.random.default_rng(seed); g=(np.arange(SIZE)+.5)/SIZE*2-1; X,Y=np.meshgrid(g,g); out=np.zeros((frames,SIZE,SIZE,4),np.float32); q=SIZE//4; gm=(np.arange(q)+.5)/q*2-1; Xm,Ym=np.meshgrid(gm,gm); move=np.zeros((frames,q,q,2),np.float32)
+    full=kind=='lump'; parts=[]
+    for k in range(sheets):
+        big=k<sheets//3; a=rng.uniform(0,2*np.pi) if full else np.pi/2+np.clip(rng.normal(0,.42),-.9,.9); far=rng.uniform(.18,.42) if big else rng.uniform(.30,.68); size=rng.uniform(.38,.52) if big else rng.uniform(.15,.32)
+        if not full: far*=1.75
+        parts.append(dict(s=rng.integers(len(src)),a=a,far=far,size=size,long=rng.uniform(1.0,1.7),turn=a-np.pi/2+rng.normal(0,.5),spin=rng.normal(0,.35),off=int(rng.integers(3,24-frames+1)),flip=rng.choice([-1,1]),frm=rng.normal(0,.055,2)*(1 if full else np.array([3.0,.5]))+(0 if full else np.array([0,-.72])),fall=(.10 if full else .55)*rng.uniform(.8,1.2)))
+    def pose(p,t):
+        go=1-np.exp(-2.6*t); d=np.array([np.cos(p['a']),np.sin(p['a'])]); c=p['frm']+d*p['far']*go*1.05; c=c-np.array([0,p['fall']*t*t]); s=p['size']*(.55+.45*go); r=p['turn']+p['spin']*t; R=np.array([[np.cos(r),-np.sin(r)],[np.sin(r),np.cos(r)]]); return c,R@np.diag([s*p['flip'],s*p['long']])
+    for f in range(frames):
+        t=(f+.6)/frames; A=np.zeros((SIZE,SIZE)); N=np.zeros((SIZE,SIZE,2)); F=np.zeros((SIZE,SIZE)); W=np.full((q,q),1e-6); M=np.zeros((q,q,2))
+        for p in parts:
+            c,B=pose(p,t); c2,B2=pose(p,t+1/frames); I=np.linalg.inv(B); fr,mv=src[p['s']]; i=min(f+p['off'],23)
+            u=I[0,0]*(X-c[0])+I[0,1]*(Y-c[1]); v=I[1,0]*(X-c[0])+I[1,1]*(Y-c[1]); at=[(v*.5+.5)*SIZE-.5,(u*.5+.5)*SIZE-.5]; big=abs(np.linalg.det(B))**.5; soft=max(0,.45/big-.55)*.8
+            def look(z): return map_coordinates(gaussian_filter(z,soft) if soft>.3 else z,at,order=1,cval=0)
+            a=fr[i,...,3]; ca=look(a); sx=look(fr[i,...,0]*a); sy=look(fr[i,...,1]*a); fi=look(fr[i,...,2])*.55; R=B/np.linalg.norm(B,axis=0)
+            n=np.stack([R[0,0]*sx+R[0,1]*sy,R[1,0]*sx+R[1,1]*sy],-1); N=N*(1-ca[...,None])+n; A=A+ca-A*ca; F=1-(1-F)*(1-fi)
+            um=I[0,0]*(Xm-c[0])+I[0,1]*(Ym-c[1]); vm=I[1,0]*(Xm-c[0])+I[1,1]*(Ym-c[1]); am=[(vm*.5+.5)*q-.5,(um*.5+.5)*q-.5]; wm=map_coordinates(gaussian_filter(a.reshape(q,4,q,4).mean((1,3)),1.2),am,order=1)+.0; mx=map_coordinates(mv[i,...,0],am,order=1)*2; my=map_coordinates(mv[i,...,1],am,order=1)*2
+            px=c2[0]+B2[0,0]*(um+mx)+B2[0,1]*(vm+my)-Xm; py=c2[1]+B2[1,0]*(um+mx)+B2[1,1]*(vm+my)-Ym; w=wm+1e-4*np.exp(-(um**2+vm**2)); W+=w; M+=np.stack([px,py],-1)*w[...,None]*.5
+        dense=gaussian_filter(A,9); F=1-(1-F)*np.exp(-(gaussian_filter(A,2.5)*.20+dense**2*.2)*(.4+t)); m=np.clip((1-np.maximum(np.abs(X),np.abs(Y)))/.12,0,1); m=m*m*(3-2*m); A*=m; F*=m
+        out[f]=np.stack([N[...,0]/(A+1e-6)*m,N[...,1]/(A+1e-6)*m,F,A],-1); mv_=M/W[...,None]; move[f]=np.stack([gaussian_filter(mv_[...,0],1),gaussian_filter(mv_[...,1],1)],-1)
+    return out,move
+
 SETS = {'water-lump': dict(seed=11, kind='lump', holes=130, grow=1.35), 'water-lump-2': dict(seed=27, kind='lump', holes=220), 'water-tongue': dict(seed=5, kind='tongue', holes=200)}
-JETS = {'spray-lump': dict(seed=41, kind='lump'), 'spray-tongue': dict(seed=52, kind='tongue', count=110)}
+TORN = {'spray-lump': dict(seed=12, kind='lump'), 'spray-lump-2': dict(seed=3, kind='lump'), 'spray-tongue': dict(seed=4, kind='tongue')} # put together from the three series above, which must lie in the folder
 if __name__ == '__main__':
     to = sys.argv[1]; os.makedirs(to, exist_ok=True)
-    for n in sys.argv[2:] or [*SETS, *JETS]: f, m = make(**SETS[n]) if n in SETS else jets(**JETS[n]); np.savez_compressed(f'{to}/{n}.npz', frames=f.astype(np.float16), move=m.astype(np.float16)); print(n, f.shape, float(np.abs(m).max()))
+    for n in sys.argv[2:] or [*SETS, *TORN]:
+        f, m = make(**SETS[n]) if n in SETS else torn([(d['frames'].astype(np.float32), d['move'].astype(np.float32)) for d in (np.load(f'{to}/{w}.npz') for w in SETS)], **TORN[n]); np.savez_compressed(f'{to}/{n}.npz', frames=f.astype(np.float16), move=m.astype(np.float16)); print(n, f.shape, float(np.abs(m).max()))

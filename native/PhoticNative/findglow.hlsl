@@ -16,7 +16,7 @@ void Piece(uint k, uint n, out float2 a, out float2 b, out float2 c)
     if (col & 1) { a = At(r, j); b = At(r + 1, j + 1); c = At(r, j + 1); }
     else { a = At(r, j); b = At(r + 1, j); c = At(r + 1, j + 1); }
 }
-// TRIAL(T-85): is something painted over the ground here, so that its own glow is not seen? As in Trace, scene.hlsli.
+// Is something painted over the ground here, so that its own glow is not seen? As in Trace, scene.hlsli.
 bool Covered(float3 at, float3 n, float lod)
 {
 #ifndef NO_RAYS

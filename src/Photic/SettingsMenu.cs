@@ -39,13 +39,13 @@ namespace Photic
             Open = open;
             if (open)
             {
-                _before = Select(true); _looks = null; _at = null; _mouse = Input.mousePosition;
+                _before = Select(true); _looks = null; _at = null; _last = null; _mouse = Input.mousePosition;
                 if (!_asked) { _asked = true; _pause = !System.AppDomain.CurrentDomain.GetAssemblies().Any(a => a.GetName().Name == "NitroxClient"); } // in co-op the others play on
                 if (_pause) Freeze(true);
             }
             else
             {
-                Freeze(false); GUIUtility.keyboardControl = 0; _typing = ""; _toDelete = "";
+                Answer(false); Freeze(false); GUIUtility.keyboardControl = 0; _typing = ""; _toDelete = "";
                 Deselect(_before != null && _before == uGUI_MainMenu.main && _before.isActiveAndEnabled ? _before : null); _before = null; // the main menu gets the mouse back, or its next click would only wake it up
                 Settings.Tick(true); Remember();
             }
@@ -67,9 +67,9 @@ namespace Photic
             bool number = _typing != "" || Time.frameCount <= _quiet;
             if (Plugin.MenuKey != null && !number && Plugin.MenuKey.Value.IsDown()) SetOpen(!Open);
             else if (Open && !number && Input.GetKeyDown(KeyCode.Escape)) Back();
-            if (Typing) GameIgnores() = Time.frameCount + 1;
+            if (Open) Watch(); WatchHdr(); if (Typing) GameIgnores() = Time.frameCount + 1;
             if (Open) Keys();
-            Settings.Tick(); MenuButton.Tick(); if (Settings.Kept) Prompt();
+            Settings.Tick(); MenuButton.Tick(); ExtraFiles.Follow();
             if (Open && GUIUtility.hotControl != 0 && _used != null) _usedAt = Time.unscaledTime; if (!Open || Tab != "HDR" || Time.unscaledTime > _usedAt + 3) _used = null; HdrOutput.Pattern = !HdrOutput.On ? 0 : _used == Settings.HdrPeak ? 1 : _used == Settings.HdrDark ? 2 : 0;
             if (!Open) ViewDistance.Follow();
             if (_hintUntil == 0 && Player.main != null && !WaitScreen.IsWaiting) _hintUntil = Time.unscaledTime + 12;
@@ -78,8 +78,8 @@ namespace Photic
             _fps = Mathf.Lerp(_fps, 1 / Mathf.Max(Time.unscaledDeltaTime, 1e-4f), 0.05f);
             var s = NativeRays.GetStats(); float Of(NativeRays.Part p) => NativeRays.Ms(s, p);
             void Blend(int i, float ms) => _ms[i] = _ms[i] == 0 ? ms : Mathf.Lerp(_ms[i], ms, 0.05f);
-            Blend(0, Of(NativeRays.Part.Rays) + Of(NativeRays.Part.Smoothing) + Of(NativeRays.Part.LightDrawing) + (float)s.BuildMs); Blend(1, (float)s.VolumeMs); Blend(2, Of(NativeRays.Part.SeaRays) + Of(NativeRays.Part.Waves) + Of(NativeRays.Part.Wet));
-            Blend(3, Of(NativeRays.Part.Sky)); Blend(4, Of(NativeRays.Part.GlassRays) + Of(NativeRays.Part.GlassDrawing)); Blend(5, (float)Dlss.GetStats().GpuMs); Blend(6, Of(NativeRays.Part.Air));
+            Blend(0, Of(NativeRays.Part.Rays) + Of(NativeRays.Part.Smoothing) + Of(NativeRays.Part.LightDrawing) + (float)s.BuildMs); Blend(1, (float)s.VolumeMs); Blend(2, Of(NativeRays.Part.SeaRays) + Of(NativeRays.Part.Waves) + Of(NativeRays.Part.Wet) + Of(NativeRays.Part.Rain));
+            Blend(3, Of(NativeRays.Part.Sky)); Blend(4, Of(NativeRays.Part.GlassRays) + Of(NativeRays.Part.GlassDrawing) + Of(NativeRays.Part.WetGlass)); Blend(5, (float)Dlss.GetStats().GpuMs); Blend(6, Of(NativeRays.Part.Air));
         }
         private void Look()
         {
@@ -97,12 +97,12 @@ namespace Photic
         private void OnApplicationQuit() { Settings.Tick(true); }
 
         // ---- Drawing ----
-        private GUIStyle _box, _title, _groupStyle, _label, _small, _button, _tab, _tabOn, _field, _track, _thumb, _bar, _smallButton, _page, _pageOn, _off, _findStyle, _faint, _right, _under, _link;
+        private GUIStyle _box, _title, _groupStyle, _label, _small, _button, _tab, _tabOn, _field, _track, _thumb, _bar, _smallButton, _page, _pageOn, _off, _findStyle, _faint, _right, _under, _link, _later, _laterNow;
         private static Texture2D Plain(float r, float g, float b, float a) { var t = new Texture2D(1, 1, TextureFormat.RGBA32, false) { hideFlags = HideFlags.HideAndDontSave }; t.SetPixel(0, 0, new Color(r, g, b, a)); t.Apply(); return t; }
-        private Texture2D _back, _backThin, _fill, _mark, _chosen;
+        private Texture2D _back, _backThin, _fill, _mark, _chosen, _over;
         private void MakeStyles()
         {
-            _back = Plain(0.03f, 0.07f, 0.1f, 0.93f); _backThin = Plain(0.03f, 0.07f, 0.1f, 0.35f); _fill = Plain(0.2f, 0.62f, 0.75f, 1); _mark = Plain(1, 1, 1, 0.35f); _chosen = Plain(0.2f, 0.62f, 0.75f, 0.28f);
+            _back = Plain(0.03f, 0.07f, 0.1f, 0.93f); _backThin = Plain(0.03f, 0.07f, 0.1f, 0.35f); _fill = Plain(0.2f, 0.62f, 0.75f, 1); _mark = Plain(1, 1, 1, 0.35f); _chosen = Plain(0.2f, 0.62f, 0.75f, 0.28f); _over = Plain(1, 1, 1, 0.05f);
             var white = new Color(0.9f, 0.95f, 0.97f); var button = Plain(0.1f, 0.2f, 0.27f, 1); var hover = Plain(0.15f, 0.33f, 0.42f, 1); var on = Plain(0.13f, 0.46f, 0.58f, 1); var field = Plain(0.06f, 0.12f, 0.16f, 1);
             _box = new GUIStyle(); _box.padding = new RectOffset(16, 16, 12, 12);
             _label = new GUIStyle(GUI.skin.label) { fontSize = 16, margin = new RectOffset(0, 0, 0, 0), alignment = TextAnchor.MiddleLeft, wordWrap = false, clipping = TextClipping.Clip }; _label.normal.textColor = white;
@@ -117,7 +117,7 @@ namespace Photic
             _page = new GUIStyle(_tab) { fontSize = 16, alignment = TextAnchor.MiddleLeft, padding = new RectOffset(12, 6, 2, 2) }; _pageOn = new GUIStyle(_page); Paint(_pageOn, on, on);
             _off = new GUIStyle(_label) { fontSize = 14, alignment = TextAnchor.MiddleCenter }; _off.normal.textColor = new Color(0.5f, 0.6f, 0.65f);
             _findStyle = new GUIStyle(_field) { fontSize = 15, alignment = TextAnchor.MiddleLeft, padding = new RectOffset(10, 10, 2, 2) }; Paint(_findStyle, button, hover); _faint = new GUIStyle(_label); _faint.normal.textColor = new Color(0.55f, 0.65f, 0.7f);
-            _right = new GUIStyle(_label) { alignment = TextAnchor.MiddleRight }; _under = new GUIStyle(_label) { fontSize = 12, alignment = TextAnchor.UpperCenter }; _link = new GUIStyle(_groupStyle); _link.hover.textColor = Color.white;
+            _right = new GUIStyle(_label) { alignment = TextAnchor.MiddleRight }; _laterNow = new GUIStyle(_right) { fontSize = 13 }; _laterNow.normal.textColor = Color.white; _later = new GUIStyle(_laterNow); _later.normal.textColor = new Color(0.65f, 0.75f, 0.8f); _under = new GUIStyle(_label) { fontSize = 12, alignment = TextAnchor.UpperCenter }; _link = new GUIStyle(_groupStyle); _link.hover.textColor = Color.white;
             _track = new GUIStyle(); _thumb = new GUIStyle(); _bar = GUI.skin.verticalScrollbar;
         }
 
@@ -127,13 +127,18 @@ namespace Photic
         public List<string> Rows => _listed == null ? new List<string>() : _listed.Select(o => "thing " + o.Material).ToList(); // in the order shown, for the test
         /// How high the page is and how much of it shows at once; and texts too wide for their place. For the test.
         public Vector2 Heights => new Vector2(_high, _shown); private float _high, _shown; public readonly HashSet<string> Tight = new HashSet<string>(); public bool Checking;
+        private const float HelpHigh = 72; /// Whether a help text is higher than its place. For the test.
+        public bool HelpCut(Setting s) => _small.CalcHeight(new GUIContent(Help(s)), Width - 32) > HelpHigh + 0.5f;
         private void Fits(string text, GUIStyle style, float width) { if (Checking && Event.current.type == EventType.Repaint && style.CalcSize(new GUIContent(text)).x > width + 0.5f) Tight.Add(text); }
 
         private const float RowHeight = 31, Width = 880, Side = 140, Wide = Width - Side - 32 - 18; // the window, the list of pages, and what is left for a page
+        /// Screen pixels for each unit of the window. The player's own size never makes it wider than the screen.
+        public float Scale { get { float usual = Mathf.Max(0.75f, Screen.height / 1080f); return Zoom == 1 ? usual : Mathf.Max(usual, Mathf.Min(usual * Zoom, Screen.width / (Width + 48))); } }
+        public float Zoom = 1; private static readonly float[] Sizes = { 1, 1.25f, 1.5f };
         private void OnGUI()
         {
             if (_back == null) MakeStyles();
-            float scale = Mathf.Max(0.75f, Screen.height / 1080f); GUI.matrix = Matrix4x4.Scale(new Vector3(scale, scale, 1));
+            float scale = Scale; GUI.matrix = Matrix4x4.Scale(new Vector3(scale, scale, 1));
             float wide = Screen.width / scale, high = Screen.height / scale;
             if (!Open)
             {
@@ -147,14 +152,16 @@ namespace Photic
             if (HdrOutput.Pattern != 0 && Event.current.type == EventType.Repaint) { var r = new Rect(wide * 0.3f - 190, high * 0.65f, 380, 34); GUI.DrawTexture(r, _back); GUI.Label(new Rect(r.x + 14, r.y, r.width - 20, 34), HdrOutput.Pattern == 1 ? "Pull up until the inner square just disappears" : "Pull up until the inner square can just be seen", _label); }
             if (_scale != scale) { _scale = scale; _window = new Rect(wide - Width - 24, 24, Width, high - 48); }
             GUI.DrawTexture(_window, GUIUtility.hotControl != 0 && _used != null && Time.unscaledTime < _usedAt + 0.2f ? _backThin : _back); // see the picture while pulling a slider
-            GUILayout.BeginArea(_window, _box);
+            bool ask = Asking; GUI.enabled = !ask; GUILayout.BeginArea(_window, _box); // the question keeps everything else out of reach
             if (Event.current.type == EventType.Repaint) { _help = ""; _stops.Clear(); _numbers.Clear(); }
             Head();
             GUILayout.Space(8); GUILayout.BeginHorizontal();
             GUILayout.BeginVertical(GUILayout.Width(Side - 12));
+            float each = Mathf.Min(34, (_window.height - 185 - 20) / Tabs.Length - 3); // all of them fit at every Menu Size
             foreach (var t in Tabs)
             {
-                bool hit = GUILayout.Button(t, t == Tab && !Listing ? _pageOn : _page, GUILayout.Height(34));
+                if (t == "Lighting" || t == "Presets") GUILayout.Space(10);
+                bool hit = GUILayout.Button(t, t == Tab && !Listing ? _pageOn : _page, GUILayout.Height(each));
                 if (Event.current.type == EventType.Repaint) _places[t] = _window.position + GUILayoutUtility.GetLastRect().center;
                 GUILayout.Space(3); if (hit) { bool again = t == Tab && !Listing; Go(t); if (!again) Return(); }
             }
@@ -163,28 +170,67 @@ namespace Photic
             if (Listing) Found(); else if (Tab == "Start") StartPage(); else if (Tab == "Presets") Presets(); else if (Tab == "Glow Sources") Things(); else if (Tab == "Extra Files") Files(); else Sliders(Tab);
             GUILayout.EndVertical(); if (Event.current.type == EventType.Repaint) _high = GUILayoutUtility.GetLastRect().yMax;
             GUILayout.EndScrollView();
-            if (Event.current.type == EventType.Repaint) { var r = GUILayoutUtility.GetLastRect(); _shown = r.height; Reveal(); if (!Listing) _left[Tab] = Scroll.y; _list = _window.position + r.position - Scroll; }
+            if (Event.current.type == EventType.Repaint) { var r = GUILayoutUtility.GetLastRect(); _shown = r.height; if (_at == null && GameInput.IsPrimaryDeviceGamepad()) _at = _stops.Find(s => !s.Fixed && s.At.y >= Scroll.y)?.Id; Reveal(); if (!Listing) _left[Tab] = Scroll.y; _list = _window.position + r.position - Scroll; }
             GUILayout.EndVertical(); GUILayout.EndHorizontal(); GUILayout.Space(6);
-            GUILayout.Label(_help.Length > 0 ? _help : Time.unscaledTime < _saidAt + 5 ? _said : GameInput.IsPrimaryDeviceGamepad() ? "Up / down: choose   Left / right: change   Confirm: switch, open   Shoulder buttons: pages   Back: close" : "Point at a setting to read what it does.   F9 / Esc: close   F10: Photic on or off   Also: arrow keys, Enter, Page Up / Down", _small, GUILayout.Height(72));
-            GUILayout.EndArea();
+            GUILayout.Label(_help.Length > 0 ? _help : Time.unscaledTime < _saidAt + 5 ? _said : GameInput.IsPrimaryDeviceGamepad() ? "Up / down: choose   Left / right: change   Confirm: switch, open   Shoulder buttons: pages   Up from the first row: Undo, Changed   Back: close" : "Point at a setting to read what it does.   F9 / Esc: close   F10: Photic on or off   Also: arrow keys, Enter, Page Up / Down, Ctrl+Z", _small, GUILayout.Height(HelpHigh));
+            GUILayout.EndArea(); GUI.enabled = true; if (ask) Question();
+        }
+        // ---- HDR may make this window unreadable on some screens: unless the player says it is fine, it goes off again by itself. ----
+        private float _asking; private bool _hdr; private float _hdrAt = -100; private int _hdrWas; private const float AskFor = 15;
+        public bool Asking => _asking > 0; public void Ask() { _asking = Time.unscaledTime + AskFor; _typing = ""; _unfocus = true; }
+        private void WatchHdr()
+        {
+            if (Settings.Hdr.Int != _hdrWas) { _hdrWas = Settings.Hdr.Int; _hdrAt = Open ? Time.unscaledTime : -100; } // only what was changed in this window
+            if (HdrOutput.On != _hdr) { _hdr = HdrOutput.On; if (_hdr && Open && Time.unscaledTime < _hdrAt + 5) Ask(); }
+            if (Asking && Time.unscaledTime > _asking) Answer(false);
+        }
+        public void Answer(bool keep) { if (!Asking) return; _asking = 0; if (!keep) Settings.Hdr.Value = 0; Say(keep ? "HDR stays on." : "HDR is off again."); }
+        private void Question()
+        {
+            var r = new Rect(_window.center.x - 230, _window.center.y - 70, 460, 140); GUI.DrawTexture(new Rect(r.x - 2, r.y - 2, r.width + 4, r.height + 4), _fill); GUI.DrawTexture(r, _back); GUI.DrawTexture(r, _back);
+            GUI.Label(new Rect(r.x + 20, r.y + 14, r.width - 40, 26), "Is the picture fine in HDR?", _title); GUI.Label(new Rect(r.x + 20, r.y + 46, r.width - 40, 26), $"HDR goes off again in {Mathf.CeilToInt(_asking - Time.unscaledTime)} s.", _label);
+            if (GUI.Button(new Rect(r.x + 20, r.y + 88, 205, 34), "Keep HDR (Enter)", _tabOn)) Answer(true); if (GUI.Button(new Rect(r.x + 235, r.y + 88, 205, 34), "Switch Off (Esc)", _tab)) Answer(false);
+        }
+
+        // ---- Undo: one step for each pull of a slider, click or loaded preset. What follows within a moment, such as a held arrow key, belongs to the same step. ----
+        private readonly List<Settings.Moment> _undo = new List<Settings.Moment>(); private Settings.Moment _last; private int _seen; private bool _going; private float _goneAt;
+        public int Undos => _undo.Count; // for the test
+        private void Watch()
+        {
+            if (_last == null) { _last = Settings.Now(); _seen = Settings.Version; _going = false; }
+            else if (Settings.Version != _seen) { if (!_going) { _undo.Add(_last); if (_undo.Count > 50) _undo.RemoveAt(0); } _going = true; _goneAt = Time.unscaledTime; _last = Settings.Now(); _seen = Settings.Version; }
+            else if (_going && GUIUtility.hotControl == 0 && Time.unscaledTime > _goneAt + 0.3f) _going = false;
+        }
+        public void Undo()
+        {
+            Watch(); if (_undo.Count == 0) return; Settings.Back(_undo[_undo.Count - 1]); _undo.RemoveAt(_undo.Count - 1); _last = null; Watch(); Say("The last change was taken back.");
+        }
+        // The buttons at the top, for the controller and the arrow keys too: they lie above the page.
+        private bool Top(string id, Rect r, System.Action press, string help)
+        {
+            if (Event.current.type != EventType.Repaint) return false; bool at = _at == id;
+            _stops.Add(new Stop { Id = id, At = new Rect(_window.position + r.position - _list, r.size), Press = press, Fixed = true }); if (at) GUI.DrawTexture(new Rect(r.x - 3, r.y - 3, r.width + 6, r.height + 6), _chosen);
+            if (at || _at == null && r.Contains(Event.current.mousePosition)) _help = help; return at;
         }
         private void Head()
         {
             GUILayout.BeginHorizontal();
             GUILayout.Label("Photic", _title, GUILayout.Width(80), GUILayout.Height(30));
-            GUILayout.Label($"{_fps:0} FPS{(FrameGen.On && FrameGen.Works && FrameGen.Shown.y > 0 ? $" (real: {FrameGen.Shown.x:0}, shown: {FrameGen.Shown.y:0})" : "")}{(Settings.Upscaling.Int == 5 && Upscaler.Working ? "   Auto: " + Upscaler.Auto.Names[Upscaler.Auto.Step] : "")}", _small, GUILayout.Height(24)); GUILayout.FlexibleSpace();
-            bool on = Check(!Settings.Off, "Photic On"); if (on == Settings.Off) Settings.Off = !on;
-            if (Player.main != null) { bool pause = Check(_pause, "Pause Game"); if (pause != _pause) { _pause = pause; Freeze(pause); } }
-            if (GUILayout.Button("X", _button, GUILayout.Width(30), GUILayout.Height(26))) SetOpen(false);
+            GUILayout.Label($"{_fps:0} FPS   Photic {_ms.Sum():0.0} ms{(FrameGen.On && FrameGen.Works && FrameGen.Shown.y > 0 ? $" (real: {FrameGen.Shown.x:0}, shown: {FrameGen.Shown.y:0})" : "")}{(Settings.Upscaling.Int == 5 && Upscaler.Working ? "   Auto: " + Upscaler.Auto.Names[Upscaler.Auto.Step] : "")}", _small, GUILayout.Height(24)); GUILayout.FlexibleSpace();
+            bool on = Check(!Settings.Off, "Photic On"); if (on == Settings.Off) Settings.Off = !on; Top("top on", GUILayoutUtility.GetLastRect(), () => Settings.Off = !Settings.Off, "<b>Photic On</b>   Off: the original game, to compare. Your settings stay. Also with F10.");
+            if (Player.main != null) { bool pause = Check(_pause, "Pause Game"); if (pause != _pause) { _pause = pause; Freeze(pause); } Top("top pause", GUILayoutUtility.GetLastRect(), () => { _pause = !_pause; Freeze(_pause); }, "<b>Pause Game</b>   Whether the game stands still while this window is open."); }
+            if (GUILayout.Button("X", _button, GUILayout.Width(30), GUILayout.Height(26))) SetOpen(false); Top("top close", GUILayoutUtility.GetLastRect(), () => SetOpen(false), "Closes this window. Everything is kept.");
             GUILayout.EndHorizontal(); GUILayout.Space(4);
             GUILayout.BeginHorizontal();
-            GUI.SetNextControlName(Finder); string find = GUILayout.TextField(_find, 40, _findStyle, GUILayout.Width(300), GUILayout.Height(28)); var box = GUILayoutUtility.GetLastRect();
+            GUI.SetNextControlName(Finder); string find = GUILayout.TextField(_find, 40, _findStyle, GUILayout.Width(250), GUILayout.Height(28)); var box = GUILayoutUtility.GetLastRect();
             if (find != _find) { _find = find; Fresh(); }
             if (_find.Length == 0 && GUI.GetNameOfFocusedControl() != Finder) GUI.Label(new Rect(box.x + 10, box.y, box.width, box.height), "Search all settings (Ctrl+F)", _faint);
             if (Event.current.type == EventType.Repaint) { _places["Search"] = _window.position + box.center; _findBox = new Rect(_window.position + box.position, box.size); if (_toFinder) { _toFinder = false; GUI.FocusControl(Finder); } }
             GUILayout.Space(6); if (GUILayout.Button("Changed", _moved ? _tabOn : _tab, GUILayout.Width(90), GUILayout.Height(28))) { _moved = !_moved; Fresh(); }
-            if (Event.current.type == EventType.Repaint) { var r = GUILayoutUtility.GetLastRect(); _places["Changed"] = _window.position + r.center; if (r.Contains(Event.current.mousePosition)) _help = "Shows only what you changed: what differs from the preset or from the speed level in use."; }
-            GUILayout.Space(10); GUILayout.Label($"Look: {Settings.Current}{(Settings.Changed ? " (changed)" : "")}      Speed: {(Settings.Level < 0 ? "Custom" : Settings.Levels[Settings.Level])}", _label, GUILayout.Height(28));
+            if (Event.current.type == EventType.Repaint) { var r = GUILayoutUtility.GetLastRect(); _places["Changed"] = _window.position + r.center; Top("top changed", r, () => { _moved = !_moved; Fresh(); }, "Shows only what you changed: what differs from the preset or from the quality level in use."); }
+            GUILayout.Space(6); { var was = GUI.color; if (_undo.Count == 0) GUI.color = new Color(1, 1, 1, 0.35f); if (GUILayout.Button("Undo", _tab, GUILayout.Width(60), GUILayout.Height(28))) Undo(); GUI.color = was; }
+            if (Event.current.type == EventType.Repaint) { var r = GUILayoutUtility.GetLastRect(); _places["Undo"] = _window.position + r.center; Top("top undo", r, Undo, _undo.Count == 0 ? "Takes back the last change, one after the other (Ctrl+Z). Nothing was changed yet." : "Takes back the last change, one after the other (Ctrl+Z). Also a preset, a level or a reset."); }
+            GUILayout.Space(10); GUILayout.Label($"Look: {Settings.Current}{(Settings.Changed ? " (changed)" : "")}      Quality: {(Settings.Level < 0 ? "Custom" : Settings.Levels[Settings.Level])}", _label, GUILayout.Height(28));
             GUILayout.EndHorizontal();
         }
         private bool Check(bool on, string text)
@@ -197,7 +243,7 @@ namespace Photic
         private void Say(string s) { _said = s; _saidAt = Time.unscaledTime; }
 
         // ---- Pages ----
-        private static readonly string[] Tabs = { "Start", "Lighting", "Glow Sources", "Water", "Effects", "Glass", "Sky", "View Distance", "Image", "HDR", Settings.Speed, "Presets", "Extra Files" };
+        private static readonly string[] Tabs = { "Start", Settings.Speed, "HDR", "Lighting", "Glow Sources", "Water", "Effects", "Glass", "Sky", "View Distance", "Image", "Presets", "Extra Files" }; // how well and how fast; how it looks; files
         public bool Searching => Listing; // for the test
         public void Go(string page, string find = "", bool moved = false) { Tab = page; _find = find; _moved = moved; _unfocus = true; Fresh(); }
         // Coming back to a page, by its button or out of the search, finds it scrolled as it was left. Its button pressed once more goes to the top.
@@ -209,27 +255,28 @@ namespace Photic
         private void Remember()
         {
             if (!_openChanged || !Settings.Kept) return; _openChanged = false;
-            try { System.IO.Directory.CreateDirectory(Settings.Folder); System.IO.File.WriteAllLines(OpenFile, _open); } catch (System.Exception e) when (e is System.IO.IOException || e is System.UnauthorizedAccessException) { Plugin.Log.LogWarning(e.Message); }
+            try { System.IO.Directory.CreateDirectory(Settings.Folder); System.IO.File.WriteAllLines(OpenFile, _open.Concat(new[] { "size=" + Zoom.ToString(CultureInfo.InvariantCulture) })); } catch (System.Exception e) when (e is System.IO.IOException || e is System.UnauthorizedAccessException) { Plugin.Log.LogWarning(e.Message); }
         }
         private void Recall()
         {
             if (!Settings.Kept) return;
-            try { if (System.IO.File.Exists(OpenFile)) foreach (var l in System.IO.File.ReadAllLines(OpenFile)) _open.Add(l); } catch (System.Exception e) when (e is System.IO.IOException || e is System.UnauthorizedAccessException) { Plugin.Log.LogWarning(e.Message); }
+            try { if (System.IO.File.Exists(OpenFile)) foreach (var l in System.IO.File.ReadAllLines(OpenFile)) if (!l.StartsWith("size=")) _open.Add(l); else if (float.TryParse(l.Substring(5), NumberStyles.Float, CultureInfo.InvariantCulture, out float size) && System.Array.IndexOf(Sizes, size) >= 0) Zoom = size; } catch (System.Exception e) when (e is System.IO.IOException || e is System.UnauthorizedAccessException) { Plugin.Log.LogWarning(e.Message); }
         }
 
         // ---- Without a mouse: every row of the page is a stop for the controller or the arrow keys ----
-        private class Stop { public string Id; public Rect At; public System.Action<int> Side; public System.Action Press, Clear; }
+        private class Stop { public bool Fixed; public string Id; public Rect At; public System.Action<int> Side; public System.Action Press, Clear; }
         private readonly List<Stop> _stops = new List<Stop>(); private string _at, _show; private float _nextStep; private Vector2 _mouse;
+        public string At => _at; // for the test
         private bool Add(string id, Rect r, System.Action<int> side, System.Action press, System.Action clear = null)
         {
             if (Event.current.type != EventType.Repaint) return false;
             _stops.Add(new Stop { Id = id, At = r, Side = side, Press = press, Clear = clear }); _inList[id] = r.center;
-            if (_at == id) GUI.DrawTexture(new Rect(r.x - 4, r.y, r.width + 4, r.height), _chosen);
+            if (_at == id || _at == null && r.Contains(Event.current.mousePosition)) GUI.DrawTexture(new Rect(r.x - 4, r.y, r.width + 4, r.height), _at == id ? _chosen : _over);
             return _at == id || _at == null && r.Contains(Event.current.mousePosition);
         }
         private void Reveal() // scrolls to the stop just reached
         {
-            var s = _show == null ? null : _stops.Find(x => x.Id == _show); if (s == null) return; _show = null;
+            var s = _show == null ? null : _stops.Find(x => x.Id == _show); if (s == null) return; _show = null; if (s.Fixed) return;
             if (s.At.y < Scroll.y + 40) Scroll.y = Mathf.Max(0, s.At.y - 40); else if (s.At.yMax > Scroll.y + _shown - 20) Scroll.y = s.At.yMax - _shown + 20;
         }
         /// One press on the controller or an arrow key: x left and right, y up (-1) and down (1).
@@ -250,7 +297,9 @@ namespace Photic
         private void Keys()
         {
             if (_typing != "" || Time.frameCount <= _quiet) return;
+            if (Asking) { if (Input.GetKeyDown(KeyCode.Return) || GameInput.IsPrimaryDeviceGamepad() && GameInput.GetButtonDown(GameInput.Button.UISubmit)) Answer(true); else if (GameInput.IsPrimaryDeviceGamepad() && GameInput.GetButtonDown(GameInput.Button.UICancel)) Answer(false); return; }
             if (Input.GetKey(KeyCode.LeftControl) && Input.GetKeyDown(KeyCode.F)) _toFinder = true;
+            if (Input.GetKey(KeyCode.LeftControl) && Input.GetKeyDown(KeyCode.Z) && GUIUtility.keyboardControl == 0) Undo();
             if ((Vector2)Input.mousePosition != _mouse) { _mouse = Input.mousePosition; _at = null; }
             if (GUIUtility.keyboardControl != 0) return; bool pad = GameInput.IsPrimaryDeviceGamepad();
             bool Held(KeyCode k, GameInput.Button b) => Input.GetKey(k) || pad && GameInput.GetButtonHeld(b); bool Down(KeyCode k, GameInput.Button b) => Input.GetKeyDown(k) || pad && GameInput.GetButtonDown(b);
@@ -260,11 +309,11 @@ namespace Photic
             if (Down(KeyCode.Return, GameInput.Button.UISubmit)) Press();
             if (Down(KeyCode.Delete, GameInput.Button.UIClear)) _stops.Find(s => s.Id == _at)?.Clear?.Invoke();
             int turn = (Down(KeyCode.PageDown, GameInput.Button.UINextTab) ? 1 : 0) - (Down(KeyCode.PageUp, GameInput.Button.UIPrevTab) ? 1 : 0);
-            if (turn != 0) { Go(Tabs[(System.Array.IndexOf(Tabs, Tab) + turn + Tabs.Length) % Tabs.Length]); }
+            if (turn != 0) { Go(Tabs[(System.Array.IndexOf(Tabs, Tab) + turn + Tabs.Length) % Tabs.Length]); Return(); }
             if (pad && GameInput.GetButtonDown(GameInput.Button.UICancel)) Back();
         }
         // Esc or "back": first out of the search, then out of the window.
-        private void Back() { if (Listing) { Go(Tab); Return(); } else SetOpen(false); }
+        private void Back() { if (Asking) Answer(false); else if (Listing) { Go(Tab); Return(); } else SetOpen(false); }
 
         // ---- Pieces of a page ----
         private void Heading(string text) { GUILayout.Space(6); GUILayout.Label(text, _groupStyle, GUILayout.Height(24)); }
@@ -279,7 +328,7 @@ namespace Photic
         {
             var r = GUILayoutUtility.GetRect(Wide, RowHeight); int n = choices.Length;
             void Move(int by) { int i = now + by; while (i >= 0 && i < n && barred != null && barred(i)) i += by; if (i >= 0 && i < n) set(i); }
-            if (Add(id, r, Move, () => { if (n == 2) set(1 - now); else Move(1); })) _help = help;
+            if (Add(id, r, Move, () => { if (n == 2) set(1 - now); else Move(1); })) _help = help.StartsWith("<b>") ? help : $"<b>{name}</b>   {help}";
             Fits(name, _label, 200); GUI.Label(new Rect(r.x, r.y, 200, RowHeight), name, _label); float w = (r.width - 205 - (cost != null ? 85 : 0)) / n;
             for (int i = 0; i < n; i++)
             {
@@ -289,8 +338,9 @@ namespace Photic
             if (cost != null) GUI.Label(new Rect(r.xMax - 80, r.y, 80, RowHeight), cost, _right);
         }
         private static readonly string[] OffOn = { "Off", "On" };
-        private void ChooseOf(Setting s, string name, string cost, string help = null) => Choose(s.Key, name, Help(s, help), s.Choices ?? OffOn, s.Choices != null ? s.Here : s.Value > 0.5f ? 1 : 0, i => s.Value = i, s.Barred, cost);
-        private static string Help(Setting s, string help = null) { help = help ?? s.Help; return s.Idle ? $"{help} ({s.WhyIdle})" : s.Cannot?.Invoke() is string no ? help + " " + no : help; }
+        private void ChooseOf(Setting s, string cost) => Choose(s.Key, s.Name, Help(s), s.Choices ?? OffOn, s.Choices != null ? s.Here : s.Value > 0.5f ? 1 : 0, i => s.Value = i, s.Idle ? i => true : s.Barred, cost);
+        // Always in the same order: whose text it is, why it does nothing now, what it does, and where "Reset" leads.
+        private static string Help(Setting s) => $"<b>{s.Name}</b>   {(s.Idle ? $"<color=#ffcc73>{s.WhyIdle}</color> " : "")}{s.Help}{(!s.Idle && s.Cannot?.Invoke() is string no ? $" <color=#ffcc73>{no}</color>" : "")}   Default: {s.TextOf(Settings.Normal(s))}.";
         private string Cost(params int[] parts) { float ms = parts.Sum(i => _ms[i]); return ms < 0.005f ? "-" : ms.ToString("0.0", CultureInfo.InvariantCulture) + " ms"; }
 
         // ---- Start ----
@@ -298,49 +348,54 @@ namespace Photic
         private void MissingNote() // stands at the top of the pages where upscaling is chosen
         {
             if (!(ExtraFiles.Note is string none)) return;
-            GUI.color = new Color(1, 0.8f, 0.45f); GUILayout.Label(none, _small); GUI.color = Color.white; Do("Get the Files...", () => Go("Extra Files"), help: "Opens the page that leads you to the missing files and to the folder they belong in.");
+            GUI.color = new Color(1, 0.8f, 0.45f); GUILayout.Label(none, _small); GUI.color = Color.white; Do("Get DLSS...", () => Go("Extra Files"), help: "Opens the page that leads you to the file and to the folder it belongs in.");
         }
         private void Files()
         {
-            GUILayout.Label("DLSS and FSR make the game faster: it is drawn smaller and then enlarged. Their files belong to NVIDIA and AMD and are not part of Photic, so you get them yourself, from the official pages. One of the two is enough. Photic runs without them, but then without upscaling.", _small);
-            Heading("How");
-            GUILayout.Label("1. Press Get File. Your browser opens the official page; press the download button there (\"Download raw file\", the arrow at the top right of the file).\n2. Press Open Folder and move the file from your downloads into it.\n3. The list below says Installed within a second. Then choose Upscaling on the page Speed. If it doesn't switch on, restart the game.", _small);
-            GUILayout.Space(6); Do("Open Folder", ExtraFiles.OpenFolder, help: ExtraFiles.Folder);
-            foreach (bool nvidia in new[] { true, false })
+            if (ExtraFiles.Now is ExtraFiles.Extra now)
             {
-                Heading(nvidia ? ExtraFiles.NvidiaCard ? "NVIDIA DLSS: looks best, for GeForce RTX cards" : "NVIDIA DLSS: only for GeForce RTX cards, not for yours" : "AMD FSR: for every card");
-                foreach (var f in ExtraFiles.All.Where(x => x.Nvidia == nvidia))
-                {
-                    bool here = ExtraFiles.Has(f.Name); var r = GUILayoutUtility.GetRect(Wide, 46); var get = new Rect(r.xMax - 110, r.y + 8, 110, 28); var file = f; System.Action page = () => ExtraFiles.OpenPage(file);
-                    if (Add("file " + f.Name, get, null, page)) _help = f.Page;
-                    GUI.Label(new Rect(r.x, r.y, 440, 26), f.Name, _label); GUI.Label(new Rect(r.x, r.y + 24, 500, 22), $"{f.For}, {f.Size}", _small);
-                    GUI.color = here ? new Color(0.5f, 1, 0.6f) : nvidia && !ExtraFiles.NvidiaCard ? new Color(1, 1, 1, 0.35f) : new Color(1, 0.8f, 0.45f); GUI.Label(new Rect(get.x - 100, r.y + 8, 90, 28), here ? "Installed" : "Missing", _label); GUI.color = Color.white;
-                    if (GUI.Button(get, "Get File", _button)) page();
-                }
+                Heading($"File {ExtraFiles.Step} of {ExtraFiles.Steps}:  {now.Name}  ({Size(now.Megabytes)})");
+                GUILayout.Label((now.Ours ? "Your browser shows Photic's own files on Nexus Mods.\n1. Download \"Photic 2D Effects\" there.\n2. Unpack it into the game folder, or press Open Folder and move photic.pictures out of it into that one.\n" : $"Your browser shows the official page of {(now.Nvidia ? "NVIDIA" : "AMD")}.\n1. Press \"Download raw file\" there: the arrow at the top right of the file.\n2. Press Open Folder and move the file from your downloads into it.\n") + $"{(ExtraFiles.Step < ExtraFiles.Steps ? "As soon as it is there, the page of the next file opens by itself." : "As soon as it is there, you are done.")}", _small);
+                GUILayout.Space(6); GUILayout.BeginHorizontal(); Do("Open Folder", ExtraFiles.OpenFolder, width: 160, help: ExtraFiles.Folder); GUILayout.Space(6); Do("Page Again", ExtraFiles.OpenPage, width: 160, help: now.Page); GUILayout.Space(6);
+                Do("Skip This File", ExtraFiles.Skip, width: 160); GUILayout.Space(6); Do("Stop", ExtraFiles.Stop, width: 160); GUILayout.EndHorizontal();
             }
+            else if (ExtraFiles.Done)
+            {
+                GUI.color = new Color(0.5f, 1, 0.6f); GUILayout.Label((ExtraFiles.Skipped ? "That was the last file." : "All files are there.") + (ExtraFiles.OnlyOurs ? " The new effects show from now on." : " Choose Upscaling and Frame Generation on the page Quality. If something doesn't switch on, restart the game."), _small); GUI.color = Color.white;
+                GUILayout.Space(6); if (ExtraFiles.OnlyOurs) Do("Fine", ExtraFiles.Stop); else Do("To the Page Quality", () => { ExtraFiles.Stop(); Go(Settings.Speed); });
+            }
+            else GUILayout.Label("Photic runs without any of these files. The 2D effects are a download of their own because they are large. The others belong to NVIDIA and AMD and may not be part of Photic, so you get them from the official pages. Tick what you want, and Photic opens the right pages one after the other.", _small);
+            Heading("Built In");
+            foreach (var (name, what) in new[] { ("FSR 3 upscaling", "Every card with DirectX 12"), ("FSR frame generation, 2x to 4x", "Every card with DirectX 12") })
+            { var r = GUILayoutUtility.GetRect(Wide, 46); GUI.Label(new Rect(r.x + 32, r.y, 440, 24), name, _label); GUI.Label(new Rect(r.x + 32, r.y + 22, 560, 24), what, _small); GUI.color = new Color(0.5f, 1, 0.6f); GUI.Label(new Rect(r.xMax - 100, r.y + 6, 100, 28), "Built in", _right); GUI.color = Color.white; }
+            Heading("Extra Files");
+            foreach (var c in ExtraFiles.All)
+            {
+                var r = GUILayoutUtility.GetRect(Wide, 66); bool on = ExtraFiles.Ticked(c), here = c.Here; var one = c; System.Action flip = () => ExtraFiles.Tick(one, !ExtraFiles.Ticked(one)); string files = string.Join(" and ", c.Files.Select(f => $"{f.Name} ({Size(f.Megabytes)})"));
+                if (!here && Add("extra " + c.Name, r, x => ExtraFiles.Tick(one, x > 0), flip)) _help = $"{c.Name}: {(on ? "ticked" : "not ticked")}. {(c.Fits() ? "Made for your card." : $"Your card is a {ExtraFiles.Card}.")}";
+                string about = c.Wrong() ?? c.For; Fits(about, _small, 570); Fits(files, _small, 650);
+                GUI.Label(new Rect(r.x + 32, r.y, 440, 24), c.Name, _label); GUI.Label(new Rect(r.x + 32, r.y + 22, 570, 24), about, _small); GUI.Label(new Rect(r.x + 32, r.y + 40, 650, 24), files, _small);
+                GUI.color = here ? new Color(0.5f, 1, 0.6f) : c.Fits() ? new Color(1, 0.8f, 0.45f) : new Color(1, 1, 1, 0.35f); GUI.Label(new Rect(r.xMax - 100, r.y + 6, 100, 28), here ? "Installed" : c.Wrong() != null ? "Outdated" : "Missing", _right); GUI.color = Color.white;
+                if (here) continue; GUI.Box(new Rect(r.x + 2, r.y + 3, 20, 20), GUIContent.none, _button); if (on) GUI.DrawTexture(new Rect(r.x + 6, r.y + 7, 12, 12), _fill);
+                if (GUI.Button(r, GUIContent.none, GUIStyle.none)) flip();
+            }
+            var wanted = ExtraFiles.Wanted; if (ExtraFiles.Now != null) return; GUILayout.Space(6);
+            if (wanted.Count > 0) Do($"Get {(wanted.Count == 1 ? "1 File" : wanted.Count + " Files")}, {Size(wanted.Sum(f => f.Megabytes))}", ExtraFiles.Lead, width: 220, id: "extra get", help: "Opens the page of the first file in your browser.");
+            else Do("Open Folder", ExtraFiles.OpenFolder, help: ExtraFiles.Folder);
         }
-        /// Once, in the main menu: a player without any upscaler is led to the page. Afterwards only the notes in the menu speak of it.
-        private bool _prompted;
-        public void Prompt()
-        {
-            if (_prompted || Open || uGUI_MainMenu.main == null || !uGUI_MainMenu.main.isActiveAndEnabled || Time.timeSinceLevelLoad < 3) return; _prompted = true;
-            if (!ExtraFiles.NoUpscaler || !_open.Add("Extra Files/asked")) return; _openChanged = true; SetOpen(true); Go("Extra Files");
-        }
+        private static string Size(float megabytes) => megabytes < 0.1f ? "under 0.1 MB" : megabytes.ToString("0", CultureInfo.InvariantCulture) + " MB";
 
         private void StartPage()
         {
             MissingNote();
-            Heading("Speed");
-            GUILayout.BeginHorizontal(); int level = Settings.Level; float w = (Wide - 12) / 5;
-            for (int i = 0; i < Settings.Levels.Length; i++) { int to = i; Do(Settings.Levels[i], () => Settings.Level = to, level == i, w, "level " + i, LevelHelp[i]); GUILayout.Space(3); }
-            GUILayout.Label("Custom", level < 0 ? _tabOn : _off, GUILayout.Width(w), GUILayout.Height(28)); GUILayout.EndHorizontal();
+            Heading("Quality"); LevelRow();
             Heading("Look");
             const int Across = 6; float side = (Wide - (Across - 1) * 6) / Across; int at = 0; if (_looks == null) _looks = Settings.OwnPresets.Concat(Settings.SavedPresets()).ToList();
             foreach (string p in _looks)
             {
                 if (at % Across == 0) GUILayout.BeginHorizontal();
                 var r = GUILayoutUtility.GetRect(side, side * 0.5f + 22, GUILayout.Width(side)); string look = p; System.Action load = () => { Settings.LoadLook(look); Say("Loaded: " + look); };
-                if (Add("look " + p, r, null, load)) _help = p + ". A look never changes the speed settings." + (Settings.Changed ? " Your own changes are lost, unless you save them as a preset first." : "");
+                if (Add("look " + p, r, null, load)) _help = p + ". A look never changes the quality settings." + (Settings.Changed ? " Your own changes are lost, unless you save them as a preset first." : "");
                 if (p == Settings.Current) GUI.DrawTexture(new Rect(r.x - 2, r.y - 2, side + 4, side * 0.5f + 4), _fill);
                 GUI.DrawTexture(new Rect(r.x, r.y, side, side * 0.5f), LookPicture.Of(p)); GUI.Label(new Rect(r.x, r.y + side * 0.5f, side, 20), p, _under);
                 if (GUI.Button(r, GUIContent.none, GUIStyle.none)) load();
@@ -348,19 +403,33 @@ namespace Photic
             }
             if (at % Across != 0) { GUILayout.FlexibleSpace(); GUILayout.EndHorizontal(); }
             Heading("What Costs Most, and How Much Right Now");
-            var s = Settings.Mode; ChooseOf(s, "Lighting", Cost(0));
-            ChooseOf(Settings.GlassOn, "Reflections in Glass", Cost(4));
-            Choose("start bend", "Refraction in Glass", "How the view bends in windows, tanks and vehicle glass. Off: seen straight. Fast: only from the picture. Traced: with rays for what the picture doesn't show. The cost is part of Reflections in Glass.", new[] { "Off", "Fast", "Traced" }, !Settings.BendOn.On || Settings.Panes.All(p => p.Value == 0) ? 0 : Settings.Panes.All(p => p.Value <= 1) ? 1 : 2, i =>
-                { Settings.BendOn.Value = i > 0 ? 1 : 0; if (i > 0) foreach (var p in Settings.Panes) p.Value = i == 1 ? 1 : p.Default; }, null, "");
-            Choose("start fog", "Volumetric Water", "Cloudy water, light beams, shadows and silt. Finer: sharper beams, but slower. Off: the game's own fog, without Photic's marine snow and silt.", new[] { "Off", "Low", "Medium", "High" }, Settings.FogOn.Value < 0.5f ? 0 : 1 + Mathf.RoundToInt(Settings.FogFine.Value), i => { Settings.FogOn.Value = i > 0 ? 1 : 0; if (i > 0) Settings.FogFine.Value = i - 1; }, null, Cost(1));
-            ChooseOf(Settings.SeaOn, "Ocean", Cost(2)); ChooseOf(Settings.SkyOn, "Sky and Clouds", Cost(3)); ChooseOf(Settings.AirOn, "Haze and Mist", Cost(6));
-            ChooseOf(Settings.Upscaling, "Upscaling", Cost(5)); ChooseOf(Settings.FrameGeneration, "Frame Generation", "");
+            var s = Settings.Mode; Choose("start rays", "Ray Tracing", "Off: no ray is traced at all. Light comes from coarse blocks (Voxel), glass and reflections are the game's own, and all other effects stay. By far the biggest gain in speed." + (NativeRays.Rays ? "" : " This graphics card has no ray tracing."), OffOn, s.Here == 1 ? 1 : 0, i => { if (i == 1) s.Value = 1; else if (s.Here == 1) s.Value = 2; }, i => i == 1 && !NativeRays.Rays, "");
+            ChooseOf(s, Cost(0));
+            ChooseOf(Settings.GlassOn, Cost(4));
+            Choose("start bend", Settings.BendOn.Name, "How the view bends in windows, tanks and vehicle glass. Off: seen straight. Fast: only from the picture. Traced: with rays for what the picture doesn't show. The cost is part of " + Settings.GlassOn.Name + ".", new[] { "Off", "Fast", "Traced" }, !Settings.BendOn.On || Settings.Panes.All(p => p.Value == 0) ? 0 : Settings.Panes.All(p => p.Value <= 1) ? 1 : 2, i =>
+                { Settings.BendOn.Value = i > 0 ? 1 : 0; if (i > 0) foreach (var p in Settings.Panes) p.Value = i == 1 ? 1 : p.Default; }, Settings.BendOn.Idle ? i => true : (System.Func<int, bool>)null, "");
+            Choose("start fog", Settings.FogOn.Name, "Cloudy water, light beams, shadows and silt. Finer: sharper beams, but slower. Off: the game's own fog, without Photic's marine snow and silt.", new[] { "Off", "Low", "Medium", "High" }, Settings.FogOn.Value < 0.5f ? 0 : 1 + Mathf.RoundToInt(Settings.FogFine.Value), i => { Settings.FogOn.Value = i > 0 ? 1 : 0; if (i > 0) Settings.FogFine.Value = i - 1; }, null, Cost(1));
+            ChooseOf(Settings.SeaOn, Cost(2)); ChooseOf(Settings.SkyOn, Cost(3)); ChooseOf(Settings.AirOn, Cost(6));
+            ChooseOf(Settings.Upscaling, Cost(5)); ChooseOf(Settings.FrameGeneration, ""); Later(Settings.FrameGeneration, GUILayoutUtility.GetLastRect());
+            Heading("This Window"); Choose("menu size", "Menu Size", "How large the text and the buttons of this window are. Larger ones are for a TV or a small screen; long pages then scroll.", new[] { "100%", "125%", "150%" }, System.Array.IndexOf(Sizes, Zoom), i => { Zoom = Sizes[i]; _openChanged = true; }, null, "");
         }
         private List<string> _looks;
+        // One switch for everything that costs time, and the upscaling that goes with it. That one is only offered: it belongs to the screen, and the player may not want it.
+        private void LevelRow()
+        {
+            GUILayout.BeginHorizontal(); int level = Settings.Level; float w = (Wide - 12) / 5;
+            for (int i = 0; i < Settings.Levels.Length; i++) { int to = i; Do(Settings.Levels[i], () => Settings.Level = to, level == i, w, "level " + i, LevelHelp[i]); GUILayout.Space(3); }
+            GUILayout.Label("Custom", level < 0 ? _tabOn : _off, GUILayout.Width(w), GUILayout.Height(28)); GUILayout.EndHorizontal();
+            if (level < 0) { GUILayout.Space(4); GUILayout.Label($"Your own mix, closest to {Settings.Levels[Settings.Nearest]}", _label, GUILayout.Height(28)); return; } // as high as the row below, or the page would jump
+            int with = Settings.LevelUpscaling[level]; string name = Settings.Upscaling.Choices[with]; bool on = Settings.Upscaling.Int == with; GUILayout.Space(4);
+            GUILayout.BeginHorizontal(); GUILayout.Label($"Recommended upscaling for {Settings.Levels[level]}: {name}{(on ? " (in use)" : "")}", _label, GUILayout.Height(28)); GUILayout.FlexibleSpace();
+            if (!on) Do("Use " + name, () => Settings.Upscaling.Value = with, id: "level upscaling", help: "Draws the 3D world at a lower resolution and enlarges it. Together with this level it gives the frame rate the level is meant for. The level alone never changes your upscaling.");
+            GUILayout.EndHorizontal();
+        }
         private static readonly string[] LevelHelp =
         {
-            "Low: Path Traced lighting with one bounce, and glass that doesn't bend. For the lowest cost with new lighting.",
-            "Medium: Path Traced lighting with two bounces, and simple refraction in glass.",
+            "Low: Path Traced lighting from fewer points, further bounces from a coarser memory of the light, silt in every second frame, and glass that doesn't bend.",
+            "Medium: Path Traced lighting with further bounces from a coarser memory of the light, silt in every second frame, and simpler refraction in glass.",
             "High: Path Traced lighting with four bounces. What Photic is made for.",
             "Highest: a ray for every pixel, finer light beams and more bounces. For pictures and very fast cards.",
         };
@@ -377,7 +446,7 @@ namespace Photic
         private void Sliders(string tab)
         {
             if (tab == "HDR") HdrNotes();
-            if (tab == Settings.Speed) MissingNote();
+            if (tab == Settings.Speed) { MissingNote(); LevelRow(); GUILayout.Space(6); }
             if (tab == Settings.Speed) { string times = ""; for (int i = 0; i < _ms.Length; i++) if (_ms[i] >= 0.05f) times += $"{MsNames[i]} {_ms[i]:0.0}    "; GUILayout.Label("Milliseconds on the graphics card right now:  " + (times == "" ? "not measured yet" : times), _small); }
             foreach (var g in Settings.All.Where(s => s.Tab == tab).GroupBy(s => s.Group))
             {
@@ -391,7 +460,7 @@ namespace Photic
                 }
                 foreach (var s in g) if (s.Leading || open) Row(s);
             }
-            GUILayout.Space(10); Do("Reset This Page", () => { foreach (var s in Settings.All) if (s.Tab == tab) s.Value = Settings.Normal(s); }, help: "Puts every setting of this page back to what the preset and the speed level say.");
+            GUILayout.Space(10); Do("Reset This Page", () => { foreach (var s in Settings.All) if (s.Tab == tab) s.Value = Settings.Normal(s); }, help: "Puts every setting of this page back to what the preset and the quality level say.");
         }
         private void Row(Setting s)
         {
@@ -399,6 +468,7 @@ namespace Photic
             if (Add(s.Key, r, by => Nudge(s, by), () => { if (s.Choices != null) s.Value = (s.Here + 1) % s.Choices.Length; else if (s.Switch) s.Value = s.Value > 0.5f ? 0 : 1; }, () => s.Value = Settings.Normal(s))) _help = Help(s);
             GUI.color = s.Idle || s.Tab == "HDR" && s != Settings.Hdr && !HdrOutput.On ? new Color(1, 1, 1, 0.35f) : Color.white;
             string name = (s.Now != null ? s.Now() : s.Color) is string now0 ? $"{s.Name}: {now0}" : s.Name; Fits(name, _label, 265); GUI.Label(new Rect(r.x, r.y, 265, RowHeight), name, _label);
+            Later(s, new Rect(r.x, r.y, 260, RowHeight));
             var body = new Rect(r.x + 270, r.y + 1, r.width - 270, 28); float usual = Settings.Normal(s);
             if (s.Choices != null)
             {
@@ -411,12 +481,21 @@ namespace Photic
                 }
                 GUI.color = Color.white; return;
             }
-            if (s.Switch) { if (GUI.Button(new Rect(body.x, body.y + 2, 70, 24), s.Text, s.Value > 0.5f ? _tabOn : _tab)) s.Value = s.Value > 0.5f ? 0 : 1; Reset(s, body); GUI.color = Color.white; return; }
+            if (s.Switch)
+            {
+                float w = (body.width - Right) / 2; int on = s.Value > 0.5f ? 1 : 0; for (int i = 0; i < 2; i++) if (GUI.Button(new Rect(body.x + i * w, body.y + 2, w - 3, 24), OffOn[i], i == on ? _tabOn : _tab)) s.Value = i;
+                int part = s == Settings.FogOn ? 1 : s == Settings.SeaOn ? 2 : s == Settings.SkyOn ? 3 : s == Settings.GlassOn ? 4 : s == Settings.AirOn ? 6 : -1; if (part >= 0) GUI.Label(new Rect(body.xMax - Right + 8, body.y, NumberWide - 4, 28), Cost(part), _right); // as on Start
+                Reset(s, body); GUI.color = Color.white; return; }
             float t = Mathf.InverseLerp(0, 1, s.Slide), normal = Mathf.Pow(Mathf.InverseLerp(s.Min, s.Max, usual), 1 / s.Curve);
             if (Event.current.type == EventType.Repaint) _inList[s.Key] = new Vector2(body.x + (body.width - Right) * t, body.center.y);
             float now = Bar(new Rect(body.x, body.y, body.width - Right, 28), t, normal); if (now != t) { if (Mathf.Abs(now - normal) < 0.008f) s.Value = usual; else s.Drag(now); Using(s); } // the mark holds the handle a little
             Fits(s.Text, _field, NumberWide); Number(new Rect(body.xMax - Right + 8, body.y + 3, NumberWide, 22), s.Key, s.Text, text => { if (s.Type(text)) Using(s); });
             Reset(s, body); GUI.color = Color.white;
+        }
+        // "needs restart" or "on closing" beside the name, before anything is changed; orange while a change waits for it.
+        private void Later(Setting s, Rect r)
+        {
+            int waits = s.Waits?.Invoke() ?? 0; if (waits == 0) return; var was = GUI.color; if (waits == 2) GUI.color = new Color(1, 0.75f, 0.35f); GUI.Label(r, s.Later, waits == 2 ? _laterNow : _later); GUI.color = was;
         }
         private void Reset(Setting s, Rect body) { if (Settings.Moved(s) && GUI.Button(new Rect(body.xMax - 56, body.y + 3, 52, 22), "Reset", _smallButton)) s.Value = Settings.Normal(s); }
         // One step with the controller or an arrow key.
@@ -434,12 +513,22 @@ namespace Photic
         private static readonly Dictionary<string, string> Also = new Dictionary<string, string>
         {
             ["light.mode"] = "rtx rt raytracing ray tracing path tracing gi global illumination voxel fps performance", ["sea.rays.on"] = "sunbeams sun shafts light shafts crepuscular volumetric", ["sea.rays"] = "sunbeams sun shafts light shafts", ["sun"] = "sunlight day brightness", ["night"] = "moon dark",
-            ["least"] = "too dark gamma brighter caves black", ["openwater"] = "ambient dark brighter", ["brightness"] = "too dark bright light", ["gamma"] = "too dark bright", ["air.bank"] = "island haze", ["fog.amount"] = "fog density murky visibility see farther clear water", ["fog.scatter"] = "fog brightness", ["fog.edge"] = "distance haze pop-in", ["fog.edge.from"] = "distance haze", ["fog.clear"] = "visibility see farther", ["fog.lamps"] = "headlights flashlight cone volumetric", ["fog"] = "volumetric fog",
-            ["sea.caustics.on"] = "light patterns net ripples", ["sea.caustics"] = "light patterns net ripples", ["sea"] = "water waves surface sea fft", ["sea.height"] = "swell rough", ["sea.wake"] = "waves ripples trail boat", ["glass.worn"] = "dirt dirty scratches", ["reflect.bend"] = "refraction distortion", ["glass.bend.craft"] = "refraction distortion cockpit seamoth cyclops prawn", ["glass.bend.base"] = "refraction distortion windows", ["glass.bend.in"] = "refraction distortion aquarium",
+            ["least"] = "too dark gamma brighter caves black", ["openwater"] = "ambient dark brighter", ["brightness"] = "too dark bright light", ["gamma"] = "too dark bright", ["air.bank"] = "island haze", ["fog.amount"] = "fog density murky visibility see farther clear water", ["fog.scatter"] = "fog brightness", ["fog.regions"] = "biome fog density per region plateaus shallows", ["fog.edge"] = "distance haze pop-in", ["fog.edge.before"] = "distance haze start", ["fog.clear"] = "visibility see farther", ["fog.lamps"] = "headlights flashlight cone volumetric", ["fog"] = "volumetric fog",
+            ["sea.caustics.on"] = "light patterns net ripples", ["sea.caustics"] = "light patterns net ripples", ["sea.caustics.depth"] = "light patterns fade", ["sea.caustics.deep"] = "light patterns seabed sand", ["sea"] = "water waves surface sea fft", ["sea.height"] = "swell rough", ["sea.wake"] = "waves ripples trail boat", ["glass.worn"] = "dirt dirty scratches", ["reflect.bend"] = "glass bends light refraction distortion", ["glass.bend.craft"] = "refraction distortion cockpit seamoth cyclops prawn", ["glass.bend.base"] = "refraction distortion windows", ["glass.bend.in"] = "refraction distortion aquarium",
             ["reflect"] = "mirror gloss shiny ssr rtx", ["reflect.glass"] = "mirror windows", ["bloom"] = "glow glare blur halo", ["edges"] = "dark corners", ["grain"] = "noise film", ["sharpen"] = "blurry blur sharpness", ["dither"] = "banding bands", ["tonemap"] = "aces agx filmic", ["saturation"] = "colorful grey gray", ["temperature"] = "white balance warm cold", ["tint"] = "white balance",
-            ["upscaling"] = "dlss fsr fps resolution performance blurry blur taa antialiasing anti-aliasing dlaa", ["upscaler"] = "nvidia amd dlss fsr", ["framegen"] = "fps smooth nvidia amd dlss fsr fluid", ["upscaling.target"] = "fps dynamic resolution", ["rebuild"] = "dlss denoiser rtx nvidia", ["memory.pool"] = "stutter hitch lag fps", ["dx12"] = "directx dx11 d3d api", ["rays.size"] = "noise resolution fps", ["rays"] = "spp noise fps", ["bounces"] = "fps depth", ["smoothing"] = "noise blur",
+            ["upscaling"] = "dlss fsr fps resolution performance blurry blur taa antialiasing anti-aliasing dlaa", ["upscaler"] = "nvidia amd dlss fsr", ["framegen"] = "fps smooth nvidia amd dlss fsr fluid", ["upscaling.target"] = "fps dynamic resolution", ["rebuild"] = "dlss denoiser rtx nvidia", ["memory.pool"] = "stutter hitch lag fps", ["dx12"] = "directx dx11 d3d api", ["rays.grid"] = "noise resolution fps", ["rays"] = "samples per pixel spp noise fps", ["bounces"] = "fps depth", ["smoothing"] = "denoiser strength denoising noise blur",
             ["view.distance"] = "draw distance render distance lod pop-in detail fps", ["view.far"] = "draw distance render distance lod pop-in", ["view.fade"] = "pop-in popping", ["view.map"] = "draw distance render distance", ["hdr"] = "nits display monitor", ["eyes"] = "eyes glow reaper", ["scales"] = "sparkle fish", ["dust.on"] = "dust particles plankton specks", ["dust"] = "dust particles plankton specks", ["plumes"] = "blood ink gas vents", ["silt"] = "sand mud dirt", ["kick"] = "dust kicked-up sand mud dirt",
-            ["relief"] = "tessellation displacement parallax rocks", ["ground.vary"] = "tiling texture repetition", ["sky"] = "clouds atmosphere", ["cloud.cover"] = "weather overcast", ["weather.storms"] = "bad weather rain", ["sky.lightning"] = "flash epilepsy thunder", ["air.mist"] = "fog", ["air.amount"] = "fog distance", ["air.bank.amount"] = "fog islands hide", ["memory.light"] = "ghosting lag noise", ["memory.shine"] = "ghosting lag noise", ["memory.direct"] = "ghosting trails noise",
+            ["brightest"] = "firefly clamp fireflies sparkles",
+            ["reflect.matte"] = "matte limit roughness",
+            ["glow.on"] = "emissive lighting",
+            ["glow.all"] = "emissive intensity",
+            ["fog.glow"] = "emissive glow",
+            ["fog.fine"] = "volumetric resolution froxel",
+            ["memory.cache"] = "temporal accumulation",
+            ["memory.fog"] = "temporal accumulation",
+            ["memory.grid"] = "temporal accumulation",
+            ["flat.mask.on"] = "drops lens screen visor blur", ["flat.mask"] = "drops lens", ["flat.mask.time"] = "drops lens duration", ["pools"] = "moonpool caves flooded waves inside", ["sea.float.back"] = "dive surface",
+            ["relief"] = "tessellation displacement parallax rocks", ["ground.vary"] = "tiling texture repetition", ["sky"] = "clouds atmosphere", ["cloud.cover"] = "weather overcast", ["weather.storms"] = "bad weather rain", ["sky.lightning"] = "flash epilepsy thunder", ["air.mist"] = "fog", ["air.amount"] = "fog distance", ["air.bank.amount"] = "fog islands hide", ["memory.light"] = "temporal accumulation ghosting lag noise", ["memory.shine"] = "temporal accumulation ghosting lag noise", ["memory.direct"] = "temporal accumulation ghosting trails noise",
         };
         // The everyday words for what has an exact name here, by the first part of the key.
         private static readonly Dictionary<string, string> Everyday = new Dictionary<string, string> { ["fog"] = "fog haze murky", ["dust"] = "dust particles particulate detritus", ["kick"] = "dust kicked-up sediment", ["silt"] = "dust sediment", ["air"] = "fog mist haze" };
@@ -462,7 +551,7 @@ namespace Photic
         {
             string key = _find + "|" + _moved + "|" + Settings.Current;
             if (_hits == null || _hitsFor != key && Event.current.type == EventType.Layout) { _hitsFor = key; _hits = _find.Trim().Length > 0 ? Find(_find) : Settings.All.ToList(); if (_moved) _hits = _hits.Where(s => Settings.Moved(s)).ToList(); }
-            string count = _hits.Count == 0 ? _moved ? "Nothing differs from the preset and the speed level." : "No setting fits. Try another word." : _hits.Count == 1 ? "1 setting" : $"{_hits.Count} settings{(_hits.Count > Most ? $", the best {Most} are shown" : "")}";
+            string count = _hits.Count == 0 ? _moved ? "Nothing differs from the preset and the quality level." : "No setting fits. Try another word." : _hits.Count == 1 ? "1 setting" : $"{_hits.Count} settings{(_hits.Count > Most ? $", the best {Most} are shown" : "")}";
             GUILayout.Label(count + (_moved && GlowStrengths.Own.Count > 0 ? $"  Also changed: {GlowStrengths.Own.Count} on the page Glow Sources." : ""), _small); string place = "";
             foreach (var s in _hits.Take(Most))
             {
@@ -616,7 +705,7 @@ namespace Photic
             Heading("Built-in Presets"); int at = 0;
             foreach (string p in Settings.OwnPresets) { if (at % 4 == 0) GUILayout.BeginHorizontal(); Do(p, () => Load(p), p == Settings.Current, (Wide - 18) / 4); if (++at % 4 == 0) { GUILayout.EndHorizontal(); GUILayout.Space(4); } else GUILayout.Space(6); }
             if (at % 4 != 0) GUILayout.EndHorizontal();
-            GUILayout.Space(10); Do("Reset All Settings", () => { Settings.Load("Standard"); Say("All settings were reset."); }, help: "Everything back to Standard and the speed level High. What belongs to your screen and graphics card stays.");
+            GUILayout.Space(10); Do("Reset All Settings", () => { Settings.Load("Standard"); Say("All settings were reset."); }, help: "Everything back to Standard and the quality level High. What belongs to your screen and graphics card stays.");
         }
         private void Share(string preset)
         {

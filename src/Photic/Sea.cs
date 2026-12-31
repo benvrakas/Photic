@@ -24,7 +24,7 @@ namespace Photic
         /// Height of the waves at a setting of 1: from trough to crest for the larger ones, as sailors give it.
         public const float NormalHeight = 0.6f;
 
-        private static ComputeShader _shader, _net; private static RenderTexture _landed, _ripples; private static IntPtr _ripplesPtr; private static Vector4 _netAt, _netFar; private static Material _ours, _theirs; private static CommandBuffer _commands;
+        private static ComputeShader _shader, _net; private static RenderTexture _landed, _ripples; private static IntPtr _ripplesPtr; private static Vector4 _netAt, _netFar, _netDeep; private static Material _ours, _theirs; private static CommandBuffer _commands;
         private static Texture2DArray _start; private static RenderTexture _work, _shift, _slope, _spread; private static int _runs, _frame = -1; private static float _theirDilation;
         public static RenderTexture Slope => _slope; internal static RenderTexture Shift => _shift;
         /// Height of the still sea.
@@ -40,7 +40,7 @@ namespace Photic
             HarmonyMethod Mine(string name) => new HarmonyMethod(typeof(Sea), name);
             // The fog asks for the waves too, also before there are any. An empty slot crashes the driver on DirectX 12.
             var none = new Texture2DArray(1, 1, Layers, TextureFormat.RGBAHalf, false, true) { name = "Photic no waves", hideFlags = HideFlags.HideAndDontSave }; for (int i = 0; i < Layers; i++) none.SetPixels(new[] { Color.clear }, i); none.Apply(false, true);
-            foreach (var t in new[] { "_SeaShift", "_SeaSlope", "_SeaSpread" }) Shader.SetGlobalTexture(t, none); Shader.SetGlobalVector("_SeaSizes", Sizes); Shader.SetGlobalVector("_SeaMore", new Vector4(-10000, 0, 0, 0)); Shader.SetGlobalTexture("_SkyMap", Texture2D.blackTexture); Wakes.Nothing();
+            Roofs.Begin(); Calm.Nothing(); foreach (var t in new[] { "_SeaShift", "_SeaSlope", "_SeaSpread" }) Shader.SetGlobalTexture(t, none); Shader.SetGlobalVector("_SeaSizes", Sizes); Shader.SetGlobalVector("_SeaMore", new Vector4(-10000, 0, 0, 0)); Shader.SetGlobalTexture("_SkyMap", Texture2D.blackTexture); Wakes.Nothing();
             h.Patch(AccessTools.Method(typeof(WaterSurface), "BeginRenderWaterSurface"), prefix: Mine(nameof(Follow)));
             h.Patch(AccessTools.Method(typeof(WaterSurface), "RenderWaterSurface"), prefix: Mine(nameof(Run)));
             h.Patch(AccessTools.Method(typeof(WaterSurface), "PreRender"), postfix: Mine(nameof(Dress)));
@@ -141,7 +141,7 @@ namespace Photic
         {
             if (_net != null) return; _net = Plugin.Shader<ComputeShader>("Ripples.compute");
             RenderTexture Net(string name, RenderTextureFormat format, bool mips, int layers) { var t = new RenderTexture(512, 512, 0, format, RenderTextureReadWrite.Linear) { name = name, dimension = TextureDimension.Tex2DArray, volumeDepth = layers, enableRandomWrite = true, useMipMap = mips, autoGenerateMips = false, wrapMode = TextureWrapMode.Clamp, filterMode = mips ? FilterMode.Trilinear : FilterMode.Point }; t.Create(); return t; }
-            _landed = Net("Photic light under the waves, counted", RenderTextureFormat.RInt, false, 4); _ripples = Net("Photic light under the waves", RenderTextureFormat.RFloat, true, 8); _ripplesPtr = _ripples.GetNativeTexturePtr();
+            _landed = Net("Photic light under the waves, counted", RenderTextureFormat.RInt, false, 4); _ripples = Net("Photic light under the waves", RenderTextureFormat.RFloat, true, 9); _ripplesPtr = _ripples.GetNativeTexturePtr();
         }
 
         // ---- In place of the game's ----
@@ -172,25 +172,31 @@ namespace Photic
             // Told in every frame, also far down: a sea that does not know its height takes the eye for being above it, and mirrored the sky into caves (KI-53).
             float height = __instance.transform.position.y + __instance.waterOffset; bool deep = Watch.Camera != null && height - Watch.Camera.transform.position.y > TooDeep; if (deep) Here = 0;
             c.SetGlobalVector("_SeaSizes", Sizes); c.SetGlobalVector("_SeaMore", new Vector4(height, Here, Settings.Streaks, Weather.Foam));
-            if (deep) { SunNet.Stop(); _netAt = Vector4.zero; _netFar = new Vector4(0, 0, 0, NetDepth); NativeRays.Time(c, NativeRays.Part.Waves, true); UnityEngine.Graphics.ExecuteCommandBuffer(c); return; }
+            if (deep) { SunNet.Stop(); _netAt = _netFar = _netDeep = Vector4.zero; NativeRays.Time(c, NativeRays.Part.Waves, true); UnityEngine.Graphics.ExecuteCommandBuffer(c); return; }
             c.SetComputeVectorParam(_shader, "_Sizes", Sizes); c.SetComputeVectorParam(_shader, "_Tall", new Vector4(tall, tall, Mathf.Lerp(tall, small, 0.5f), small)); c.SetComputeFloatParam(_shader, "_Time", Time.time % 1000); c.SetComputeFloatParam(_shader, "_Chop", 1.15f);
             c.SetComputeTextureParam(_shader, 0, "_Start", _start); for (int k = 0; k < 4; k++) c.SetComputeTextureParam(_shader, k, "_Work", _work);
             c.SetComputeTextureParam(_shader, 3, "_Shift", _shift); c.SetComputeTextureParam(_shader, 3, "_Slope", _slope); c.SetComputeTextureParam(_shader, 3, "_Spread", _spread);
             c.DispatchCompute(_shader, 0, N / 8, N / 8, Layers); c.DispatchCompute(_shader, 1, N, Layers * 2, 1); c.DispatchCompute(_shader, 2, N, Layers * 2, 1); c.DispatchCompute(_shader, 3, N / 8, N / 8, Layers);
             foreach (var t in new[] { _shift, _slope, _spread }) Mips.Make(c, t);
             c.SetGlobalTexture("_SeaShift", _shift); c.SetGlobalTexture("_SeaSlope", _slope); c.SetGlobalTexture("_SeaSpread", _spread);
-            Wakes.Run(c, height, tall, _shift, _slope, Sizes);
-            Cast(c, height, __instance); SunNet.Tick(Watch.Camera, __instance.sunLight, OwnNet, _ripples, _netAt, _netFar, height); Measure(c, height); NativeRays.Time(c, NativeRays.Part.Waves, true); UnityEngine.Graphics.ExecuteCommandBuffer(c); _runs++;
-            if (_measuring) UnityEngine.Rendering.AsyncGPUReadback.Request(_heights, Measured);
+            Calm.Tick(Watch.Camera, height); Wakes.Run(c, Pools.Level ?? height, Pools.Level.HasValue ? 0 : tall, _shift, _slope, Sizes); // rings run on a pool when the eye is beside one
+            Cast(c, height, __instance); SunNet.Tick(Watch.Camera, __instance.sunLight, OwnNet, _ripples, _netAt, _netFar, _netDeep, height); Measure(c, height); NativeRays.Time(c, NativeRays.Part.Waves, true); UnityEngine.Graphics.ExecuteCommandBuffer(c); _runs++;
+            if (_measuring) { int now = _eyes - 1, before = _before; UnityEngine.Rendering.AsyncGPUReadback.Request(_heights, r => Measured(r, now, before)); }
         }
 
         // ---- How high the water stands ----
-        // Worked out on the card and read back, so it is a few frames old: about a centimetre at most.
-        private const int MostAsked = 32; private static ComputeBuffer _askedAt, _heights; private static bool _measuring; private static int _heightsFrame = -100; private static float _level;
+        // Worked out on the card and read back, so an answer is some pictures old (measured: 4), in a storm up to 15 cm off.
+        private const int MostAsked = 64, Lately = 32; // in groups of 32. Lately: the camera's place of a moment ago
+        private static ComputeBuffer _askedAt, _heights; private static bool _measuring; private static int _heightsFrame = -100; private static float _level;
         private static readonly Vector4[] _ask = new Vector4[MostAsked], _got = new Vector4[MostAsked]; private static readonly float[] _wanted = new float[MostAsked];
         /// Height of the wave at the camera above the still sea. 0 far from the surface, and with the game's own sea.
-        public static float Here { get => KeepFlat ? 0 : _here; private set => _here = value; }
-        private static float _here; /// For tests: the fog's plane stays where the still sea is.
+        /// TRIAL(T-126), KI-101: carried on to this picture. As late as the answers come, the fog, the beams and the line on the lens took the eye for being on the other side of the water.
+        /// The card is asked about the place where the camera will be when the answer comes, and again about a place of a moment ago: how fast the water rises there.
+        public static float Here { get => KeepFlat ? 0 : Fixed ?? _here + _rising * Mathf.Clamp(Time.time - _hereAt, 0, 0.15f); private set { _here = value; _rising = 0; } }
+        private static float _here, _hereAt, _rising, _late; private static Vector3 _eyeWas; private static int _eyes, _before; private static readonly Vector4[] _eyeAsked = new Vector4[64]; // x, z, the answer (NaN: none yet), when
+        /// For horizon:between: a height to hold on to.
+        public static float? Fixed;
+        /// For tests: the fog's plane stays where the still sea is.
         public static bool KeepFlat;
         /// Asks for the water's height at a place, in one of the numbered slots from 1 on. wide: metres over which to average, about the size of what floats there.
         public static void Ask(int slot, Vector3 at, float wide) { _ask[slot] = new Vector4(at.x, at.y, at.z, wide); _wanted[slot] = Time.unscaledTime; }
@@ -199,17 +205,23 @@ namespace Photic
         private static void Measure(CommandBuffer c, float level)
         {
             _measuring = false; var cam = Watch.Camera; if (cam == null || !SystemInfo.supportsAsyncGPUReadback) { _here = 0; return; }
-            _level = level; var at = cam.transform.position; _ask[0] = new Vector4(at.x, at.y, at.z, 0.04f); _wanted[0] = Time.unscaledTime; bool any = Mathf.Abs(at.y - level) < Reach; if (!any) Here = 0;
+            _level = level; var at = cam.transform.position; _wanted[0] = Time.unscaledTime; bool any = Mathf.Abs(at.y - level) < Reach; if (!any) Here = 0;
             for (int i = 1; i < MostAsked && !any; i++) any = Time.unscaledTime - _wanted[i] < 0.5f && _wanted[i] > 0; if (!any) return;
             if (_askedAt == null) { _askedAt = new ComputeBuffer(MostAsked, 16); _heights = new ComputeBuffer(MostAsked, 16); }
-            _askedAt.SetData(_ask); c.SetComputeTextureParam(_shader, 4, "_ShiftIn", _shift); c.SetComputeBufferParam(_shader, 4, "_Asked", _askedAt); c.SetComputeBufferParam(_shader, 4, "_Heights", _heights); c.DispatchCompute(_shader, 4, 1, 1, 1); _measuring = true;
+            float now = Time.time, past = now - _eyeWas.y; var move = past > 0 && past < 0.2f ? new Vector2(at.x - _eyeWas.x, at.z - _eyeWas.z) / past : Vector2.zero; if (move.magnitude > 25) move = Vector2.zero; // a jump
+            _eyeWas = new Vector3(at.x, now, at.z); var there = new Vector2(at.x, at.z) + move * _late; _ask[0] = new Vector4(there.x, at.y, there.y, 0.04f);
+            _before = -1; for (int i = _eyes - 1; i >= 0 && i > _eyes - 40; i--) { float old = now - _eyeAsked[i % 64].w; if (old < 0.03f) continue; if (old < 0.2f) _before = i; break; }
+            if (_before >= 0) { var a = _eyeAsked[_before % 64]; _ask[Lately] = new Vector4(a.x, at.y, a.y, 0.04f); }
+            _eyeAsked[_eyes++ % 64] = new Vector4(there.x, there.y, float.NaN, now); _askedAt.SetData(_ask); c.SetComputeTextureParam(_shader, 4, "_ShiftIn", _shift); c.SetComputeTextureParam(_shader, 4, "_Calm", Calm.Map); c.SetComputeVectorParam(_shader, "_CalmAt", Calm.Place); c.SetComputeBufferParam(_shader, 4, "_Asked", _askedAt); c.SetComputeBufferParam(_shader, 4, "_Heights", _heights); c.DispatchCompute(_shader, 4, MostAsked / 32, 1, 1); _measuring = true;
         }
         private static float Reach => Mathf.Max(1, Weather.Waves * NormalHeight * 2); // no wave gets that high
-        private static void Measured(UnityEngine.Rendering.AsyncGPUReadbackRequest r)
+        private static void Measured(UnityEngine.Rendering.AsyncGPUReadbackRequest r, int now, int before)
         {
             if (r.hasError || !Working) return; var data = r.GetData<Vector4>(); _heightsFrame = Time.frameCount;
             for (int i = 0; i < MostAsked; i++) { var v = data[i]; if (float.IsNaN(v.x) || Mathf.Abs(v.x) > 50) continue; _got[i] = new Vector4(v.x, v.y, v.z, 1); }
-            var cam = Watch.Camera; if (cam == null) return; float away = Mathf.Abs(cam.transform.position.y - _level); Here = _got[0].x * Mathf.Clamp01((Reach - away) / (Reach * 0.4f));
+            var cam = Watch.Camera; if (cam == null) return; float away = Mathf.Abs(cam.transform.position.y - _level); float near = Mathf.Clamp01((Reach - away) / (Reach * 0.4f));
+            float when = _eyeAsked[now % 64].w; _eyeAsked[now % 64].z = _got[0].x; Here = _got[0].x * near; _hereAt = when; _late = Mathf.Clamp(Time.time - when, 0, 0.15f); if (before < 0) return;
+            float rising = (_got[Lately].x - _eyeAsked[before % 64].z) / (when - _eyeAsked[before % 64].w); if (!float.IsNaN(rising)) _rising = rising * near;
         }
         // The game cuts its fog with a flat plane. Near the surface the plane moves up and down with the wave at the camera, so that what lies under a crest has water in front of it.
         private static void Lift(Camera camera)
@@ -220,7 +232,7 @@ namespace Photic
         /// The map of the light under the waves, where its middle is and how strong its beams are.
         internal static bool Net(out RenderTexture map, out Vector4 at, out Vector4 far) { map = _ripples; at = _netAt; far = _netFar; return map != null && at.w > 0; }
         /// Where the middles of its two maps are, and how many metres the wide one is across, for tests.
-        public static Vector4 NetNear => _netAt; public static Vector4 NetFar => _netFar; public static float NetDepth = 1;
+        public static Vector4 NetNear => _netAt; public static Vector4 NetFar => _netFar; public static Vector4 NetDeep => _netDeep;
         /// The map of the light under the waves, for tests.
         public static RenderTexture NetMap => _ripples;
         /// Whether the sunlight below the waves gets our own pattern, or the game's.
@@ -232,7 +244,7 @@ namespace Photic
         // The light that the waves gather and spread below them, in a square of 64 m around the player, and in a wider and coarser one (Caustics Range).
         private static void Cast(CommandBuffer c, float level, WaterSurface sea)
         {
-            _netAt = Vector4.zero; CastOurs(c, level); if (!OwnNet) CastTheirs(c, sea); if (_netAt.z != 0 || _netAt.w != 0) Mips.Make(c, _ripples); if (_netFar.z > 0) Mips.Make(c, _ripples, 4);
+            _netAt = Vector4.zero; CastOurs(c, level); if (!OwnNet) CastTheirs(c, sea); if (_netAt.z != 0 || _netAt.w != 0) Mips.Make(c, _ripples); if (_netFar.z > 0) Mips.Make(c, _ripples, 4); if (_netDeep.z > 0) Mips.Make(c, _ripples, 8, 1);
         }
         // The game's sun lamp throws a moving picture at the ground. Path tracing leaves that lamp out, so here is its picture for our own sun: the first three layers hold its red, green and blue,
         // worked out the way the lamp's shader does it.
@@ -252,19 +264,25 @@ namespace Photic
         }
         // Waves can only gather light that comes from one place. Through a closed cover of clouds it comes from the whole sky.
         private static float Sharp => Heavens.Working ? Mathf.SmoothStep(0, 1, (Heavens.SunShare - 0.12f) / 0.5f) * Heavens.Crisp : 1;
+        /// TRIAL(T-141): how much steeper than they are the waves of wakes count for the light on the ground, so that the V stands out of the sea's own net. 1: as they are, and the default until 2 has been seen in the game.
+        public static float WakeNet = 1;
         private static void CastOurs(CommandBuffer c, float level)
         {
-            _netFar = new Vector4(0, 0, 0, NetDepth); float net = OwnNet ? Settings.Caustics * Settings.NormalNet * Sharp : 0, rays = Beams ? Settings.GodRays * Settings.NormalBeams * Sharp : 0; var cam = Watch.Camera; if (cam == null || Illumination.Main == null || net + rays <= 0) return;
-            Vector3 way = Illumination.Main.Lamps.SunDir, below = Illumination.Main.Lamps.SunWet, at = cam.transform.position; Vector4 sun = Illumination.Main.Lamps.SunColor; float deep = Mathf.Max(0, level - at.y); float low = Mathf.SmoothStep(0, 1, (-way.y - 0.05f) / 0.05f); net *= low; rays *= low * Mathf.Lerp(0.5f * Settings.LowRays, 1, Mathf.SmoothStep(0, 1, (-way.y - 0.25f) / 0.5f)) / Illumination.Main.Lamps.LowSun; // at a low sun the water is dark, so the beams stand out far more than the original's
-            if (way.y > -0.05f || deep > 120 || sun.x + sun.y + sun.z <= 0) return;
+            _netFar = new Vector4(0, 0, 0, Mathf.Max(Settings.CausticsDepth, 0.01f)); _netDeep = Vector4.zero; float net = OwnNet ? Settings.Caustics * Settings.NormalNet * Sharp : 0, rays = Beams ? Settings.GodRays * Settings.NormalBeams * Sharp : 0; var cam = Watch.Camera; if (cam == null || Illumination.Main == null || net + rays <= 0) return;
+            Vector3 way = Illumination.Main.Lamps.SunDir, below = Illumination.Main.Lamps.SunWet, at = cam.transform.position; Vector4 sun = Illumination.Main.Lamps.SunColor; float deep = Mathf.Max(0, level - at.y); float low = Mathf.SmoothStep(0, 1, (-way.y - 0.05f) / 0.05f); net *= low; rays *= low * Mathf.Lerp(0.5f * Settings.LowRays, 1, Mathf.SmoothStep(0, 1, (-way.y - 0.25f) / 0.5f)); // at a low sun the water is dark, so the beams stand out far more than the original's
+            if (deep > 120) rays = 0; if (way.y > -0.05f || net + rays <= 0 || sun.x + sun.y + sun.z <= 0) return;
             // Each map moves in steps of its own points, or the net would shimmer while the player swims.
             Vector4 Middle(float metre) => new Vector4(Mathf.Round((at.x + below.x * (deep / below.y)) / metre) * metre, Mathf.Round((at.z + below.z * (deep / below.y)) / metre) * metre, metre, 0);
-            var near = Middle(64f / 512); _netAt = new Vector4(near.x, near.y, net * 1.2f, rays * 1.6f); var far = Middle(64f / 512 * Settings.CausticsRange); if (Settings.CausticsRange > 1.01f) _netFar = new Vector4(far.x, far.y, far.z * 512, NetDepth);
+            var near = Middle(64f / 512); _netAt = new Vector4(near.x, near.y, net * 1.2f, rays * 1.6f); var far = Middle(64f / 512 * Settings.CausticsRange); bool net20 = deep < 120 * Mathf.Max(1, Settings.CausticsDepth); if (!net20) _netAt.x = _netAt.y = 1e6f; /* gone down there */ else if (Settings.CausticsRange > 1.01f) _netFar = new Vector4(far.x, far.y, far.z * 512, _netFar.w);
             c.SetComputeVectorParam(_net, "_SunWay", way.normalized); c.SetComputeVectorParam(_net, "_SunMean", Settings.SunBends.On ? below : RayLamps.Flat(way, Settings.Dense)); c.SetComputeFloatParam(_net, "_PhoticDense", Settings.Dense); c.SetComputeVectorParam(_net, "_SeaSizes", Sizes); c.SetComputeTextureParam(_net, 1, "_SeaSlope", _slope); c.SetComputeTextureParam(_net, 1, "_Wake", Wakes.Working ? Wakes.Water : (Texture)Texture2D.blackTexture); c.SetComputeVectorParam(_net, "_WakeAt", Wakes.Place); c.SetComputeVectorParam(_net, "_FrothAt", Wakes.Drift);
-            Wakes.Lend(c, _net, 1); c.SetComputeVectorParam(_net, "_FoamSet", FoamSet); c.SetComputeVectorParam(_net, "_SeaMore", new Vector4(level, Here, Settings.Streaks, Weather.Foam));
+            Wakes.Lend(c, _net, 1); c.SetComputeFloatParam(_net, "_WakeNet", WakeNet); c.SetComputeVectorParam(_net, "_FoamSet", FoamSet); c.SetComputeVectorParam(_net, "_SeaMore", new Vector4(level, Here, Settings.Streaks, Weather.Foam));
             c.SetComputeTextureParam(_net, 0, "_Landed", _landed); c.SetComputeTextureParam(_net, 1, "_Landed", _landed); c.SetComputeTextureParam(_net, 2, "_LandedIn", _landed); c.SetComputeTextureParam(_net, 2, "_Ripples", _ripples);
             void Map(Vector4 middle, int first) { c.SetComputeVectorParam(_net, "_Middle", middle); c.SetComputeIntParam(_net, "_First", first); c.DispatchCompute(_net, 0, 64, 64, 4); c.DispatchCompute(_net, 1, 80, 80, 1); c.DispatchCompute(_net, 2, 64, 64, 4); }
-            Map(near, 0); if (_netFar.z > 0) Map(far, 4);
+            if (net20) Map(near, 0); if (_netFar.z > 0) Map(far, 4);
+            // The soft light far down. Not by moonlight. Higher waves would gather their light above that ground, so there they count for less.
+            float soft = net * 1.8f * Settings.CausticsDeep * (1 - Illumination.Main.Lamps.Night); if (soft <= 0) return; var wide = Middle(0.5f); _netDeep = new Vector4(wide.x, wide.y, soft, 0);
+            float less = 1 / Mathf.Sqrt(Mathf.Max(Weather.Waves, 1)); c.SetComputeVectorParam(_net, "_Steeper", new Vector4(2.6f * less, 0.9f * less, 0, 0)); c.SetComputeVectorParam(_net, "_Middle", wide); c.SetComputeIntParam(_net, "_First", 8);
+            c.SetComputeTextureParam(_net, 4, "_SeaSlope", _slope); c.SetComputeTextureParam(_net, 4, "_Landed", _landed); Wakes.Lend(c, _net, 4); c.DispatchCompute(_net, 0, 64, 64, 1); c.DispatchCompute(_net, 4, 80, 80, 1); c.DispatchCompute(_net, 2, 64, 64, 1);
         }
         private static CommandBuffer _edge; private static Camera _edgeCamera;
         // The line where the water ends on the lens, only while the lens is half in it.
@@ -273,10 +291,10 @@ namespace Photic
             if (camera != Watch.Camera) return; if (_edge == null) _edge = new CommandBuffer { name = "Photic sea, edge on the lens" };
             if (_edgeCamera != camera) { if (_edgeCamera != null) _edgeCamera.RemoveCommandBuffer(CameraEvent.BeforeImageEffects, _edge); camera.AddCommandBuffer(CameraEvent.BeforeImageEffects, _edge); _edgeCamera = camera; }
             _edge.Clear(); if (!Working) return; Shader.SetGlobalFloat("_SeaInset", Inset >= 0 ? Inset : Player.main != null && Player.main.IsInsideWalkable() && !Player.main.IsUnderwaterForSwimming() ? 0.3f : 0); float n = camera.nearClipPlane, away = camera.transform.position.y - _level - Here;
-            // Drops in the air: only from outside, or they would fall inside a base.
-            var p = Player.main; float free = p != null && p.GetVehicle() != null ? 2.2f : 0.2f; bool outside = p == null || p.displaySurfaceWater && p.GetCurrentSub() == null && p.currentEscapePod == null;
-            _ours.SetVector("_Weather", new Vector4(Weather.Rain, Time.time % 3600, Weather.Spray, free));
-            if (outside && away > -0.1f && away < 60) { int spray = (int)(9000 * Mathf.Min(1, Weather.Spray)), rain = (int)(45000 * Weather.Rain); if (spray > 0 && Weather.Foam > 0) _edge.DrawProcedural(Matrix4x4.identity, _ours, 3, MeshTopology.Triangles, 6, spray); if (rain > 0) _edge.DrawProcedural(Matrix4x4.identity, _ours, 4, MeshTopology.Triangles, 6, rain); }
+            // Drops in the air, also behind the windows of a base. What is under a roof or in a vehicle stays dry (Roofs.cs).
+            var p = Player.main; int spray = Weather.Foam > 0 ? (int)(9000 * Mathf.Min(1, Weather.Spray)) : 0, rain = (int)(45000 * Weather.Rain); if (spray + rain > 0 && away < 60) Roofs.Tick(camera.transform.position, _level);
+            _ours.SetVector("_Weather", new Vector4(Weather.Rain, Time.time % 3600, Weather.Spray, 0.2f));
+            if ((p == null || p.displaySurfaceWater) && away > -0.1f && away < 60 && spray + rain > 0) { NativeRays.Time(_edge, NativeRays.Part.Rain, false); if (spray > 0) _edge.DrawProcedural(Matrix4x4.identity, _ours, 3, MeshTopology.Triangles, 6, spray); if (rain > 0) _edge.DrawProcedural(Matrix4x4.identity, _ours, 4, MeshTopology.Triangles, 6, rain); NativeRays.Time(_edge, NativeRays.Part.Rain, true); }
             if (p != null && (p.GetVehicle() != null || p.currentEscapePod != null || p.IsInsideWalkable() && !p.IsUnderwaterForSwimming())) return; // in the dry there is no water on the lens
             if (Settings.LensEdge <= 0 || Player.main != null && !Player.main.displaySurfaceWater || Mathf.Abs(camera.transform.position.y - _level - Here) > n * 2) return;
             float up = n * Mathf.Tan(camera.fieldOfView * 0.5f * Mathf.Deg2Rad), side = up * camera.aspect; var t = camera.transform; Vector3 corner = t.position + t.forward * n - t.right * side - t.up * up, right = t.right * (2 * side), high = t.up * (2 * up);
@@ -322,7 +340,7 @@ namespace Photic
             if (Working && on && SunNet.NoRays)
             {
                 // What the sea mirrors comes from the picture and the sky (Sea.shader); the light only gets the net under the waves.
-                if (_place != null) Forget(); if (_ripples == null || _netAt.z <= 0 && _netAt.w <= 0) return null; f.Ripples = _ripplesPtr; f.Ripple = _netAt; f.RippleFar = _netFar; f.Waves.x = Here; return new[] { _ripples };
+                if (_place != null) Forget(); if (_ripples == null || _netAt.z <= 0 && _netAt.w <= 0) return null; f.Ripples = _ripplesPtr; f.Ripple = _netAt; f.RippleFar = _netFar; f.NetX = _netDeep; f.Waves.x = Here; return new[] { _ripples };
             }
             if (!Working || !on)
             {
@@ -338,7 +356,7 @@ namespace Photic
             }
             if (_drawnIn != Time.frameCount) Aim(); // the patches come with DrawAll, which can run before this or after it
             _newest = _next; _next = 1 - _next; _traced = Math.Min(_traced + 1, 3); // what was packed last frame is on the card now
-            f.SeaPlace = _placePtr; f.SeaOut = _mirrorPtr[_next]; f.SeaOld = _mirrorPtr[_newest]; f.Ripples = _ripplesPtr; f.Ripple = _netAt; f.RippleFar = _netFar; f.NetX = _netX; f.NetY = _netY; f.Waves.x = Here; f.SunColor.w = (int)f.SunColor.w | (Settings.RefractOn.On ? 32 : 0) | (Settings.WindowOn.On ? 64 : 0); return new[] { _place, _mirror[_next], _mirror[_newest], _ripples };
+            f.SeaPlace = _placePtr; f.SeaOut = _mirrorPtr[_next]; f.SeaOld = _mirrorPtr[_newest]; f.Ripples = _ripplesPtr; f.Ripple = _netAt; f.RippleFar = _netFar; f.NetX = _netAt.z < 0 ? _netX : _netDeep; f.NetY = _netY; f.Waves.x = Here; f.SunColor.w = (int)f.SunColor.w | (Settings.RefractOn.On ? 32 : 0) | (Settings.WindowOn.On ? 64 : 0); return new[] { _place, _mirror[_next], _mirror[_newest], _ripples };
         }
         private static int _drawnIn = -1;
         private static void Aim() { _draw.Clear(); _draw.SetRenderTarget(_place); _draw.ClearRenderTarget(true, true, Color.clear); }

@@ -2,12 +2,13 @@
 // Mixes in the blur of its depth of field, adds the bloom and the lens dirt as the game does, then exposure, then the tone curve.
 Shader "Hidden/Photic/Combine"
 {
-    Properties { _MainTex ("", 2D) = "black" {} _BloomTex ("", 2D) = "black" {} _Bloom_DirtTex ("", 2D) = "black" {} _DepthOfFieldTex ("", 2D) = "black" {} _DepthOfFieldCoCTex ("", 2D) = "black" {} }
+    Properties { _MainTex ("", 2D) = "black" {} _BloomTex ("", 2D) = "black" {} _Bloom_DirtTex ("", 2D) = "black" {} _DepthOfFieldTex ("", 2D) = "black" {} _DepthOfFieldCoCTex ("", 2D) = "black" {} _FlareTex ("", 2D) = "black" {} }
     CGINCLUDE
             #pragma target 4.0
             #include "UnityCG.cginc"
             #include "ToneMap.hlsl"
-            sampler2D _MainTex, _BloomTex, _Bloom_DirtTex, _DepthOfFieldTex, _DepthOfFieldCoCTex; float4 _MainTex_TexelSize, _BloomTex_TexelSize, _PhoticBloom; // sample scale, strength, strength of the dirt
+            sampler2D _MainTex, _BloomTex, _Bloom_DirtTex, _DepthOfFieldTex, _DepthOfFieldCoCTex, _FlareTex; float4 _MainTex_TexelSize, _BloomTex_TexelSize, _PhoticBloom; // sample scale, strength, strength of the dirt
+            float _PhoticFlare; // 1 = there are flares (Flares.cs), measured after exposure
             float _PhoticExposure, _PhoticBlur; // blur: largest radius of the depth of field, 0 = off
             struct V { float4 at : SV_POSITION; float2 uv : TEXCOORD0, up : TEXCOORD1; };
             V Vert(appdata_img v)
@@ -20,7 +21,7 @@ Shader "Hidden/Photic/Combine"
             }
             float3 Light(V i)
             {
-                float3 c = tex2D(_MainTex, i.uv).rgb;
+                float3 c = tex2D(_MainTex, i.uv).rgb, flare = _PhoticFlare > 0 ? tex2D(_FlareTex, i.up).rgb : 0;
                 if (_PhoticBlur > 0)
                 {
                     float far = (tex2D(_DepthOfFieldCoCTex, i.up).r - 0.5) * 2 * _PhoticBlur, pixel = abs(_MainTex_TexelSize.y); float4 soft = tex2D(_DepthOfFieldTex, i.up);
@@ -33,9 +34,9 @@ Shader "Hidden/Photic/Combine"
                     b += tex2D(_BloomTex, i.up + d.zw).rgb * 2 + tex2D(_BloomTex, i.up).rgb * 4 + tex2D(_BloomTex, i.up + d.xw).rgb * 2;
                     b += tex2D(_BloomTex, i.up + d.zy).rgb + tex2D(_BloomTex, i.up + d.wy).rgb * 2 + tex2D(_BloomTex, i.up + d.xy).rgb;
                     b *= _PhoticBloom.y / 16; c += b;
-                    if (_PhoticBloom.z > 0) c += b * tex2D(_Bloom_DirtTex, i.up).rgb * _PhoticBloom.z;
+                    if (_PhoticBloom.z > 0) c += (b + flare * (_PhoticBloom.y * 0.25 / max(_PhoticExposure, 1e-3))) * tex2D(_Bloom_DirtTex, i.up).rgb * _PhoticBloom.z;
                 }
-                return c * _PhoticExposure;
+                return c * _PhoticExposure + flare;
             }
     ENDCG
     SubShader

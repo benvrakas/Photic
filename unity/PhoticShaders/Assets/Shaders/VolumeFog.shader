@@ -17,6 +17,7 @@ Shader "Hidden/Photic/VolumeFog"
             #include "WaterGrid.hlsl"
             #include "Heavens.hlsl"
             #include "Air.hlsl"
+            #include "Bolt.hlsl"
             #include "Sea.hlsl"
             #include "Beams.hlsl"
             float4 _SkyFogColor, _Corner, _Right, _Down;
@@ -27,7 +28,7 @@ Shader "Hidden/Photic/VolumeFog"
             // Between waves the sea draws back from ground that lies below its middle height. 1 = under water, 0 = laid bare. p: seen from above, far: metres to it.
             float Wet(float3 p, float far)
             {
-                float under = _SeaMore.x - p.y; if (_SeaMore.x < -9000 || under > 5 || far > 500) return 1;
+                float under = _SeaMore.x - p.y; if (_SeaMore.x < -9000 || under > 5) return 1; if (far > 500) return saturate(under / 3 - 0.5); // far off the waves aren't known here, but what is seen just below the calm sea stands in a trough
                 float wide = max(0.04, far * 0.012); float2 q = p.xz; [unroll] for (int i = 0; i < 3; i++) q = p.xz - SeaShift(q, wide).xz; return saturate((SeaShift(q, wide).y + under) / 0.04);
             }
             // The faint haze of a room above the sea, from the light in its cells of the grid (Rooms.cs). p: what is seen, from the eye. In rooms below the sea the fog itself holds it.
@@ -63,7 +64,11 @@ Shader "Hidden/Photic/VolumeFog"
                 float mark = frac(tex2D(_CameraGBufferTexture2, i.uv).a * 1.5); bool room = _RoomHaze >= 0 && mark >= 0.25;
                 // Haze over the part in the air, exactly as the game does it.
                 float air = high > 0 ? min(z, from) : max(0, z - to);
-                if (_AirOn.x > 0 && high > 0) { if (from >= to && !room) c = HazeBefore(c, ray * z, sky); } // our own haze; over water the sea's surface brings it along, and mist comes later (Mist.shader)
+                if (_AirOn.x > 0 && high > 0) {
+                    if (from >= to && !room) c = HazeBefore(c, ray * z, sky);
+                    // The bolt is far brighter than anything the drops light up, so it comes through the veil that hides the clouds.
+                    [branch] if (sky && _Bolt.w > 0 && _AirRain.x > 0) { float3 d = ray / away; float took = RainTook(d.y, 1, _AirMore.x, true); c += BoltAt(d, length(_Right.xyz) / (_ScreenParams.x * away)) * max(0, _BoltAt.z * exp(-0.1 * took) - exp(-took)); }
+                } // our own haze; over water the sea's surface brings it along, and mist comes later (Mist.shader)
                 else if (!sky && !room && air > 0) c = lerp(_SkyGlow.w > 0 ? SkyHaze(ray / away) : _SkyFogColor.rgb, c, exp(-air * away * _SkyFogDensity));
                 if (from < to)
                 {
@@ -80,7 +85,10 @@ Shader "Hidden/Photic/VolumeFog"
                     }
                     float3 beams = BeamsUpTo(_BeamsBy.SampleLevel(linearClampSampler, i.uv, 0), ray, LinearEyeDepth(raw));
                     c = max(0, c * t + l + beams);
-                    if (high > 0 && !sky) c = lerp(dry, c, Wet(_WorldSpaceCameraPos + ray * z, z * away));
+                    if (high > 0 && !sky)
+                    { // what stands in the trough of a wave is in the air: without haze and veil it was a dark dash at the foot of far hulls
+                        float w = Wet(_WorldSpaceCameraPos + ray * z, z * away); [branch] if (w < 1 && _AirOn.x > 0 && !room) dry = HazeBefore(dry, ray * z, false); c = lerp(dry, c, w);
+                    }
                 }
                 [branch] if (_RoomHaze > 0 && high > 0) c += InRoom(ray * z);
                 // From inside a base only outdoor pixels get fog.

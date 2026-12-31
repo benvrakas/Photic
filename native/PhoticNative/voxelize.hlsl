@@ -28,6 +28,13 @@ void VoxelStore(uint3 id : SV_DispatchThreadID)
     int left; Into.InterlockedAdd(64, -1, left); if (left <= 0) { Into.InterlockedAdd(64, 1); return; } // the store is empty: this place lets rays through
     uint got = Into.Load(kFreeAt + (left - 1) * 4); Into.Store(kPlaceAt + b * 4, got); uint at = kDataAt + (got - 1) * kBlockSize; for (uint i = 0; i < kBlockSize; i += 16) Into.Store4(at + i, 0);
 }
+// After a level has changed: which groups of 4 x 4 x 4 blocks have anything in them.
+[numthreads(4, 4, 4)]
+void VoxelWide(uint3 id : SV_DispatchThreadID)
+{
+    uint2 all = 0; [loop] for (uint i = 0; i < 64; i++) if (any(Into.Load2(kMaskAt + BlockOf(kLevel, int3(id * 4 + uint3(i & 3, i >> 2 & 3, i >> 4))) * 8))) { if (i < 32) all.x |= 1u << i; else all.y |= 1u << (i - 32); }
+    Into.Store2(WideOf(kLevel, int3(id * 4)), all);
+}
 // Once, for a new store: every block is free.
 [numthreads(64, 1, 1)]
 void VoxelNew(uint id : SV_DispatchThreadID) { if (id < kBlocks) Into.Store(kFreeAt + id * 4, id + 1); if (id == 0) Into.Store(64, kBlocks); }

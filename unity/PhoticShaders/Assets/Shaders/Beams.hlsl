@@ -13,7 +13,7 @@ float Beam(float3 p, float wide)
         float2 far = (at - _RippleFar.xy) / _RippleFar.z; edge = saturate(4 * (0.5 - abs(far))); share = (1 - share) * edge.x * edge.y; float points = 512 / _RippleFar.z;
         if (share > 0) sum += share * One(far, 7, log2(max(wide * points, 1)), 3 - log2(points));
     }
-    return sum * min(deep, 1) * exp(-max(deep - 25, 0) / (30 * _RippleFar.w));
+    return sum * min(deep, 1) * exp(-max(deep - 25, 0) / 30);
 }
 // The beams are added up along the whole view, whatever stands in it: how much light there is up to four places on the way. That is smooth from pixel to pixel, so half the size is enough, and each pixel then reads it at its own distance.
 // (Added up only as far as the thing in view, at half size, far thin leaves were torn into blocks.)
@@ -26,9 +26,9 @@ static const float3 BeamPlaces = float3(0.1, 0.35, 1);
 float InMirror(float3 ray) { return ray.y > 0 ? smoothstep(0.5, 0.1, ray.y / length(ray)) : 0; }
 // What the sun adds in a slice of the fog. q: from the eye, as the last frame's camera saw it.
 float3 SunOn(float3 q, float k) { float3 was = q + _Move.xyz; float2 uv = float2(dot(was, _LastX.xyz), dot(was, _LastY.xyz)) / max(dot(was, _LastZ.xyz), 1e-3) + float2(_LastX.w, _LastY.w); return SunPartAt(float3((uv - 0.5) / _VolumeDepth.w + 0.5, k)); }
-// TRIAL: T-77. Beams are weaker from the side and stronger towards the sun than the water's own curve makes them. x: from the side, y: towards the sun, w: 0 = as before.
-float4 _PhoticBeamTurn;
-float BeamTurn(float3 ray) { return _PhoticBeamTurn.w > 0 ? lerp(_PhoticBeamTurn.x, _PhoticBeamTurn.y, smoothstep(0.2, 0.95, -dot(normalize(ray), normalize(_RippleSun.xyz)))) : 1; }
+// By the water's own curve the beams stood out more from the side than on the way towards the sun, and there two to five times as much as the game's. The user wants it the other way round, a little stronger than the game's (KI-76).
+// So half of them from the side, and four fifths towards the sun. All of them at noon: straight down they were hardly stronger than the game's.
+float BeamTurn(float3 ray) { float3 sun = -normalize(_RippleSun.xyz); return lerp(lerp(0.5, 0.8, smoothstep(0.2, 0.95, dot(normalize(ray), sun))), 1, smoothstep(0.85, 1, sun.y)); }
 // ray: from the eye, one metre along the view. jitter: 0 to 1, where in each step the sample lies.
 float4 BeamsBy(float3 ray, int steps, float jitter)
 {

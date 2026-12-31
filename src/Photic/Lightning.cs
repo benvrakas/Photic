@@ -18,12 +18,12 @@ namespace Photic
             float often = Hold.HasValue ? 1 : clouds < 0.4f ? 0 : Weather.Lightning, now = Time.time;
             if (often <= 0) { _next = -1; Off(); return; }
             if (_next < 0 || _next > now + 60 / often) _next = now + Random.Range(1, 8) / often;
-            if (now >= _next || Hold.HasValue && _start < 0) { Begin(now); _next = now + (Random.value < 0.25f ? Random.Range(0.6f, 2) : Random.Range(3, 14) / often); }
+            if (Hold.HasValue ? _start < 0 : now >= _next) { Begin(now); _next = now + (Random.value < 0.25f ? Random.Range(0.6f, 2) : Random.Range(3, 14) / often); }
             float b = 0, age = now - _start; for (int i = 0; i < _strokes.Length; i++) if (age >= _strokes[i]) b += _power[i] * Mathf.Exp(-(age - _strokes[i]) / 0.07f);
             if (Hold.HasValue) { b = Hold.Value; _bolt = true; }
             Bright = b < 0.004f ? 0 : b; if (Bright == 0) { Off(); return; }
             float near = Mathf.Clamp(3 / _far, 0.5f, 1.6f); var c = new Vector4(0.62f, 0.72f, 1) * (Bright * near);
-            Shader.SetGlobalVector(Bolt, new Vector4(From.x, From.z, _seed, _bolt ? Bright : 0)); Shader.SetGlobalVector(BoltAt, new Vector4(_far, cloudBase, 0, 0)); Shader.SetGlobalVector(Strike, c * 0.5f);
+            Shader.SetGlobalVector(Bolt, new Vector4(From.x, From.z, _seed, _bolt ? Bright : 0)); Shader.SetGlobalVector(BoltAt, new Vector4(_far, cloudBase, Settings.BoltBright, 0)); Shader.SetGlobalVector(Strike, c * 0.5f);
             Shader.SetGlobalVector(StrikeFrom, new Vector3(From.x, cloudBase * 1.6f / _far, From.z).normalized);
         }
         /// A flash with a bolt right now, in this direction and this many kilometres away; for scripted scenes. Its strokes are the usual ones.
@@ -36,6 +36,6 @@ namespace Photic
         /// For the clouds: colour of the light inside them.
         internal static Color Glow => new Color(0.62f, 0.72f, 1) * (Bright * 1.6f);
         internal static void Off() { Bright = 0; Shader.SetGlobalVector(Bolt, Vector4.zero); Shader.SetGlobalVector(Strike, Vector4.zero); }
-        public static void Aim(Vector3 way) { From = way; _far = 2.5f; _seed = 7; } // for tests
+        public static void Aim(Vector3 way) { From = way; _far = 2.5f; _seed = 7; _start = Time.time; } // for tests
     }
 }

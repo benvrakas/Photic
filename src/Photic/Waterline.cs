@@ -7,7 +7,7 @@ namespace Photic
 {
     /// Where something upright that stands still passes through the water: walls of bases, their legs, foundations, wrecks. Shore feels for the ground from above, which misses these: a room only looks like a roof there,
     /// and thin things fall between its rays. Here the game is asked for everything solid that crosses the still level, and the outline of each thing at that level is felt out once with level rays, a few each frame.
-    /// The map says for every place where the nearest outline is; Wakes.compute makes foam there. TRIAL(T-69)
+    /// The map says for every place where the nearest outline is; Wakes.compute makes foam there.
     public static class Waterline
     {
         private const int N = 256, Reaches = 6; private const float Metre = 0.375f, Reach = 2.2f, Half = 45, Budget = 0.15f;
@@ -15,9 +15,7 @@ namespace Photic
         private static readonly Dictionary<Collider, Thing> _things = new Dictionary<Collider, Thing>(); private static readonly List<Collider> _gone = new List<Collider>(); private static readonly Collider[] _found = new Collider[2048]; private static readonly HashSet<Collider> _here = new HashSet<Collider>();
         private static Texture2D _map; private static readonly Color32[] _drawn = new Color32[N * N]; private static readonly float[] _best = new float[N * N]; private static Vector2[] _points = new Vector2[4096];
         private static Task _drawing; private static bool _changed; private static float _looked = -9; private static Vector2 _middle; private static Thing _at;
-        public static Texture Map => _map; public static float WorstMs { get; private set; } public static float Ms { get; private set; }
-        /// TRIAL(T-69): off is the way before, for the comparison.
-        public static bool On = true;
+        public static Texture Map => _map; public static float Ms { get; private set; }
         /// 1 / metres of the map, whether there is anything, how far it looks, how far its points lie apart.
         internal static Vector4 Place;
         /// What was found, for tests.
@@ -26,10 +24,13 @@ namespace Photic
             get { int all = 0, waits = 0, points = 0; foreach (var t in _things.Values) if (!t.Skip) { all++; if (!t.Done) waits++; points += t.Now.Count; } return $"{all} things in the waterline, {waits} not felt out yet, {points} points"; }
         }
 
+        /// How many points of outlines lie between two distances from a place, for tests.
+        public static int Between(Vector3 at, float from, float to) { int n = 0; foreach (var t in _things.Values) foreach (var p in t.Now) { float d = Vector2.Distance(p, new Vector2(at.x, at.z)); if (d >= from && d < to) n++; } return n; }
+
         internal static void Update(Vector3 eye, float level)
         {
             if (_map == null) { _map = new Texture2D(N, N, TextureFormat.RGBA32, false, true) { name = "Photic waterline", filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Repeat, hideFlags = HideFlags.HideAndDontSave }; Draw(0); _map.SetPixels32(_drawn); _map.Apply(false); }
-            bool on = On && Settings.ShoreFoam > 0; Place = new Vector4(1 / (N * Metre), on ? 1 : 0, Reach, Metre); if (!on) return;
+            bool on = Settings.ShoreFoam > 0; Place = new Vector4(1 / (N * Metre), on ? 1 : 0, Reach, Metre); if (!on) return;
             long start = System.Diagnostics.Stopwatch.GetTimestamp(); float Spent() => (float)((System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
             var at = new Vector2(eye.x, eye.z); if (Time.unscaledTime - _looked > 0.5f) { _looked = Time.unscaledTime; Look(eye, level, at); }
             else while (Spent() < Budget && (_at != null || Pick(at))) if (Feel(_at, level)) { _at.Done = true; _at = null; _changed = true; }
@@ -40,7 +41,7 @@ namespace Photic
                 foreach (var t in _things.Values) foreach (var p in t.Now) { if (Mathf.Abs(p.x - at.x) > Half || Mathf.Abs(p.y - at.y) > Half) continue; if (n == _points.Length) Array.Resize(ref _points, n * 2); _points[n++] = p; }
                 _drawing = Task.Run(() => Draw(n));
             }
-            Ms = Spent(); WorstMs = Mathf.Max(WorstMs * 0.995f, Ms);
+            Ms = Spent();
         }
         // Everything that crosses the still level now. New things wait to be felt out; what has moved too, and what is too large for the map once the player has moved on.
         private static void Look(Vector3 eye, float level, Vector2 at)
@@ -82,11 +83,12 @@ namespace Photic
             }
             var was = t.Now; t.Now = t.New; t.New = was; return true;
         }
-        // Is there open water in front? Not inside another solid thing, and not in a room: there a base has a cell and a ceiling.
+        // Is there open water in front? Not inside another solid thing, and not in a room. Cells of a base are wider than its rooms, and a tube may pass above open water, so what counts is whether the base stands around the place.
         private static bool Wet(Thing t, RaycastHit hit)
         {
             var n = hit.normal; n.y = 0; if (n.sqrMagnitude < 0.01f) return false; var p = hit.point + n.normalized * 0.25f; if (Physics.CheckSphere(p, 0.08f, 1 << LayerID.Default, QueryTriggerInteraction.Ignore)) return false;
-            return t.Home == null || t.Home.GetCell(t.Home.WorldToGrid(p)) == Base.CellType.Empty || !Physics.Raycast(p, Vector3.up, out var roof, 6, 1 << LayerID.Default, QueryTriggerInteraction.Ignore) || !roof.collider.transform.IsChildOf(t.Home.transform);
+            if (t.Home == null || t.Home.GetCell(t.Home.WorldToGrid(p)) == Base.CellType.Empty) return true;
+            int free = 0; for (int i = 0; i < 8; i++) if (!Physics.Raycast(p, Quaternion.Euler(0, i * 45, 0) * Vector3.forward, out var wall, 12, 1 << LayerID.Default, QueryTriggerInteraction.Ignore) || !wall.collider.transform.IsChildOf(t.Home.transform)) free++; return free > 2; // a long corridor is open to two sides
         }
         // On another thread. For every place the way to the nearest point (r, g) and how far that is (b), in shares of Reach.
         private static void Draw(int n)

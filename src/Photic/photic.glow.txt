@@ -14,4 +14,6 @@
 2 Coral_reef_kelp_glow
 
 # Glowing ground, such as lava. It covers whole floors, so it needs far less than a small lamp.
+# Flowing lava lights the rock beside it. The water above it has a slider of its own, Glow Above Lava.
+0.5 Ground Lava09
 0.2 Ground 

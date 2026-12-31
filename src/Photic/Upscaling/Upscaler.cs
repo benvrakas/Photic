@@ -27,6 +27,8 @@ namespace Photic
         };
         private struct Late { public MonoBehaviour Effect; public Action<RenderTexture, RenderTexture> Run; }
         public enum With { Stretch, Dlss, Fsr }
+        /// The built-in FSR 3 even if AMD's signed files are there. For the test that compares the two.
+        public static bool OwnFsr;
 
         public static Upscaler Main { get; private set; }
         /// Share of the width and height that is drawn. 1 with DLSS: only smooths edges.
@@ -97,7 +99,7 @@ namespace Photic
             int at = Settings.Upscaling.Int; if (at == 5) at = Auto.Step; else Auto.Begin(); bool more = Settings.FrameGeneration.On; if (at == 0 && !more && !HdrOutput.On && Main == null) return;
             if (more && !FrameGen.Start()) more = false; if (more) FrameGen.Follow(Settings.FrameGeneration.Int);
             var with = at == 0 ? With.Stretch : Settings.UpscalingMethod.Int == 0 && Dlss.Start() ? With.Dlss : With.Fsr; // without an RTX card, FSR takes over by itself
-            if (with == With.Fsr && !Dlss.StartFsr()) { Settings.Upscaling.Value = 0; if (!ExtraFiles.HasFsr) { ErrorMessage.AddMessage("Upscaling: files are missing. Press F9 and open the page Extra Files."); if (SettingsMenu.Main != null && SettingsMenu.Main.Open) SettingsMenu.Main.Go("Extra Files"); } else ErrorMessage.AddMessage("Upscaling: AMD's FSR does not start on this PC."); return; }
+            if (with == With.Fsr && !Dlss.StartFsr()) { Settings.Upscaling.Value = 0; ErrorMessage.AddMessage("Upscaling: FSR does not start on this PC."); return; }
             Create(); Main.Method = with; Main.Scale = Scales[at]; Main.Rebuild = at > 0 && Settings.Rebuild.On && Settings.ModeHere != 2 && with == With.Dlss && Dlss.StartRebuild(); FrameGen.On = more; Main.On = at > 0 || more || HdrOutput.On; // frame generation and HDR need the picture without HUD, which only the split has
         }
 
@@ -181,7 +183,7 @@ namespace Photic
                 _job.On = 1; _job.SmallW = (uint)_small.width; _job.SmallH = (uint)_small.height; _job.FullW = (uint)_large.width; _job.FullH = (uint)_large.height;
                 _job.JitterX = _jitter.x * JitterSign.x; _job.JitterY = _jitter.y * JitterSign.y; _job.Reset = _reset ? 1u : 0; _job.Model = Model; _job.DeltaMs = Time.unscaledDeltaTime * 1000; _job.PreExposure = 1;
                 _job.MotionX = -_small.width; _job.MotionY = - _small.height;
-                _job.Fsr = Method == With.Fsr ? 1u : 0; _job.Nearest = _main.nearClipPlane; _job.Farthest = _main.farClipPlane; _job.Tall = _main.fieldOfView * Mathf.Deg2Rad; _job.Sharpness = Sharpness;
+                _job.Fsr = Method != With.Fsr ? 0 : OwnFsr ? 2u : 1; _job.Nearest = _main.nearClipPlane; _job.Farthest = _main.farClipPlane; _job.Tall = _main.fieldOfView * Mathf.Deg2Rad; _job.Sharpness = Sharpness;
                 var gi = Illumination.Main; var guides = Rebuild && Method == With.Dlss && Dlss.CanRebuild && gi != null && gi.HasGuides ? gi.Guides : null; _job.Rebuild = guides != null ? 1u : 0;
                 if (guides != null)
                 {

@@ -110,7 +110,9 @@ float3 Flash(float3 x, float3 d)
     deep *= 42 * _CloudLayer.w; return _FlashColor.rgb * (0.3 * (exp(-deep * 0.22) + 0.35 * exp(-deep * 0.035)) / (dd + 0.12) * (1 - dd / 100));
 }
 float Shell(float h, float mu, float at) { float r = Ground + h, b = r * mu, k = (at - h) * (2 * Ground + at + h); return k / (b + sqrt(max(b * b + k, 0))); } // way up to a height, from below it
-// Clouds along a view. first: metres to them.
+// Clouds along a view. first: metres to them. lights: pieces in which the shade on the way to the light is added up, each 2.1 times as long as the last. Fewer than 6 (1.8 km) don't reach
+// through a storm cloud, whose underside then comes out twice as bright; without the frayed edges a half cloudy sky has twice as much cloud. So all who show the sky ask for the same.
+static const int Shades = 6;
 float4 Clouds(float3 eye, float3 d, float shift, int steps, int lights, bool fine, out float first)
 {
     first = 1e6; float edge = SkyEdge(); if (d.y < edge * 0.5) return float4(0, 0, 0, 1);
@@ -164,7 +166,7 @@ float3 Ray(float2 uv) { return normalize(_Corner.xyz + _Right.xyz * uv.x + _Down
 void March(uint3 id : SV_DispatchThreadID)
 {
     if (any(id.xy >= (uint2)_OutSize.xy)) return; float first; float2 uv = (id.xy * 2 + _Turn.xy + 0.5) / (_OutSize.xy * 2);
-    float4 c = Clouds(_Eye.xyz, Ray(uv), Grain(id.xy), 72, 6, true, first); if (any(isnan(c)) || any(isinf(c))) c = float4(0, 0, 0, 1); _Out[id.xy] = c; _OutFar[id.xy] = first;
+    float4 c = Clouds(_Eye.xyz, Ray(uv), Grain(id.xy), 72, Shades, true, first); if (any(isnan(c)) || any(isinf(c))) c = float4(0, 0, 0, 1); _Out[id.xy] = c; _OutFar[id.xy] = first;
 }
 // Each frame marches one pixel in four. The rest comes from the last picture, moved to where it is now.
 [numthreads(8, 8, 1)]
@@ -183,14 +185,14 @@ void Blend(uint3 id : SV_DispatchThreadID)
 
 // ---- The whole sky as a round picture ----
 // The same layout as the game's own: the middle is straight up, and the horizon a circle. A part of it is made each frame.
-float4 _DomePart;                            // corner of the part, share of the new
+float4 _DomePart;                            // corner of the part, share of the new; TRIAL(T-134) w = 1: clouds as before, 4 pieces of shade and no frayed edges
 Texture2D<float4> _DomeOld;
 [numthreads(8, 8, 1)]
 void Dome(uint3 id : SV_DispatchThreadID)
 {
     uint2 at = id.xy + (uint2)_DomePart.xy; float2 p = ((at + 0.5) / _OutSize.xy - 0.5) / 0.454546; float r2 = dot(p, p); if (r2 > 1.44) { _Out[at] = 0; return; } if (r2 > 0.9995) { p *= sqrt(0.9995 / r2); r2 = 0.9995; }
     float y = (1 - r2) / (1 + r2), first; float3 d = float3(p.x * (1 + y), y, p.y * (1 + y)), c = SkyAt(d); float4 globe = Planet(d, 0.004); c += LightLeft(_SkyAir.w, y) * globe.rgb;
-    float4 cloud = Clouds(_Eye.xyz, d, Grain(at), 32, 4, false, first); c = c * cloud.a + cloud.rgb; if (any(isnan(c)) || any(isinf(c))) c = 0;
+    float4 cloud = Clouds(_Eye.xyz, d, Grain(at), 32, _DomePart.w > 0 ? 4 : Shades, _DomePart.w <= 0, first); c = c * cloud.a + cloud.rgb; if (any(isnan(c)) || any(isinf(c))) c = 0;
     _Out[at] = float4(lerp(_DomeOld[at].rgb, c, _DomePart.z), 1);
 }
 

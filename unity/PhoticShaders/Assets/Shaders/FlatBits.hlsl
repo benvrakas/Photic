@@ -48,7 +48,8 @@ float4 Solid(float2 q, float2 own, float age, float pixel)
             float many = _FlMore.x * (layer ? 0.5 : 0.8); float2 g = q * many + own * 31 + layer * 17, id = floor(g), f = g - id - 0.5; float k = Rand2(id), keep = step(k, here * _FlMore.w), size = lerp(0.06, 0.2, pow(Rand2(id + 5.1), 3)), soft = pixel * many, wide = max(size, soft * 0.8);
             f += (float2(Rand2(id + 1.7), Rand2(id + 9.2)) - 0.5) * (1 - 2 * size) * 0.9; f *= float2(1, 1 + 0.8 * Rand2(id + 2.2)); cover += keep * saturate((wide - length(f)) / max(soft, wide * 0.4)) * (size / wide) * (size / wide);
         }
-        return float4(saturate(cover), 0, 0, 1);
+        cover = 1 - (1 - saturate(cover)) * (1 - here * (_FlMore.x > 60 ? 0.7 : 0.15) * lerp(1, 0.4, age)); // the dust between them, too fine to be seen as grains
+        return float4(cover, 0, 0, 1);
     }
     if (_FlSet.x < 11.5)
     {

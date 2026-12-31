@@ -6,6 +6,7 @@ struct Geometry { uint page, indexAt, indexSize, baseVertex, posAt, posStride, p
 // 256 = something solid that the game bends while drawing it, see Lifted in gi.hlsl; 16 = a leaf that sways: thin, light gets through it; 64 = the same, but it does not sway; 32 = skin or flesh: soft inside, light wanders through it (soft.hlsli);
 // 8 = not terrain, but the glow is in the middle channel only and has the colour of the surface. Terrain uses st for: size of
 // the texture, size of the one on top, and how a layer fades out at its edge (range, offset). cap: how top and sides meet (range, offset, angle), glow of the top; capTint.w: glow of the sides.
+// Not terrain: capAlbedo, sharpCap, capTint = picture and strength of the shine; 1024 = three colours of paint.
 struct Material { int albedo, glowMap; float cutoff, strength; float4 tint, glow, st; int glowTexture, ground, capAlbedo, capGlow; float4 cap, capTint; int sharp, sharpGlow, sharpCap; float nearby; }; // sharp: where in SharpMaps, see SharpLevel; below 0 = none
 
 cbuffer Frame : register(b0)
@@ -23,12 +24,12 @@ cbuffer Frame : register(b0)
     float4 ripple;                             // the light under the waves: middle of its map, strength on surfaces and in the water (both 0 = none)
     float4 waves;                              // x = height of the wave at the camera above the still sea; y = how much light gets through leaves; z = where in its square a traced point lies: 0.25 when it stands for 2x2 pixels, 0.5 for one; w = 1: hand over how far reflected things are
     float4 air;                                // x = strength of our own sky, 0 = the game's images of the surroundings everywhere; yzw = light that comes out of the sea, seen from above
-    float4 netX, netY;                         // the game's own picture of the light under the waves: place in the world to place in the picture. Used while ripple.z is below 0
+    float4 netX, netY;                         // the game's own picture of the light under the waves: place in the world to place in the picture. Used while ripple.z is below 0; above it, netX is the map of the soft light far down instead: its middle, strength
     float4 sunWet;                             // the sun's light under water: where it goes, bent at the sea's surface, and w = how strong it is across its way, so that flat ground gets as much as before
     float4 optics;                             // x = how much denser water is than air, for light; y = 1 / x; z = how much light gets through skin, 0 = none; w = how deep, in metres
     float4 panes;                              // the same for glass, whose bend the player can weaken: 1 / how much denser it seems outside a vehicle, outside a base, in a tank; w = 1 / z
     float4 craftX, craftY, craftZ, craftMore;  // the vehicle around the eye: from a place counted from the eye now to the same part of it in the last picture, counted from the eye then. craftMore.x = up to how many metres away a mirrored thing is taken to be part of it
-    float4 rippleFar;                          // the second, coarser map of the light under the waves: its middle, metres across (0 = none); w = how far down the net keeps, 1 = usual
+    float4 rippleFar;                          // the second, coarser map of the light under the waves: its middle, metres across (0 = none); w = how far down caustics keep, 1 = usual
 };
 float3 SunTo(float3 p) { return p.y < sunFade.w ? sunWet.xyz : sunDir.xyz; }                  // where the sun's light goes at a point
 float3 SunHas(float3 p) { return sunColor.rgb * (p.y < sunFade.w ? sunWet.w : 1); }           // and how strong it is, before the water takes from it
@@ -89,6 +90,7 @@ float3 SkyAt(float3 d, float power)
     float2 q = d.xz / (1 + max(d.y, 0)); float r = length(q); q *= min(1, 0.995 / max(r, 1e-4));
     return SkyMap.SampleLevel(SkyClamp, q * 0.454546 + 0.5, clamp(7 - 0.5 * log2(power), 0, 5)).rgb;
 }
+float3 Biome(float3 d, float lod) { return (sky.x > 0 ? SkyCube.SampleLevel(Linear, d, lod).rgb * sky.x : 0) + (sky.y > 0 ? SkyCube2.SampleLevel(Linear, d, lod).rgb * sky.y : 0); } // the game's image of the surroundings
 float3 Surroundings(float3 from, float3 d, float power)
 {
     if (air.x > 0 && from.y > sunFade.w)
@@ -98,7 +100,7 @@ float3 Surroundings(float3 from, float3 d, float power)
         float f = 0.02 + 0.98 * pow(saturate(1 + d.y), 5); return (SkyAt(float3(d.x, -d.y, d.z), power) * f + air.yzw * (1 - f)) * air.x; // the sea outside the traced scene
     }
     float lod = clamp(9 - log2(power), 0, 8); if (from.y <= sunFade.w) lod = max(lod, 5.5); // under water only its colours count: sharp, it is a photo of a reef that never moves
-    return (sky.x > 0 ? SkyCube.SampleLevel(Linear, d, lod).rgb * sky.x : 0) + (sky.y > 0 ? SkyCube2.SampleLevel(Linear, d, lod).rgb * sky.y : 0);
+    return Biome(d, lod);
 }
 // The faint light that leaves a hint of the rock where nothing else shines, as in closed caves: without a colour, and gone where there is three times as much light, which is less than open water has at night. Not in dry rooms, where the sea is far below (sunFade.w).
 float Hint(float3 p, float light) { float dark = saturate(1 - light / max(3 * strength.w, 1e-6)); return p.y < sunFade.w ? strength.w * dark * dark : 0; }
@@ -193,12 +195,27 @@ void Ground(Material m, float3 at, float3 n, float weight, float lod, out float3
     float r = max(m.st.z, 1e-3), o = m.st.w;
     alpha = m.ground & 4 ? saturate((c.a - ((1 + r) / (1.01 - o) * (1 - weight - o) - r)) / r) : 1;
     albedo = saturate(c.rgb); glow = albedo * g;
-    if (m.ground & 512) // TRIAL(T-85): flowing lava, one mean glow for all of it, see RayMaterials.LavaGlow
+    if (m.ground & 512) // Flowing lava, one mean glow for all of it, see RayMaterials.LavaGlow
     #ifdef NO_RAYS
         glow = 0; // the scene of cubes does not know which rock lies over the lava, and would light up rock that hides it
     #else
         glow = m.capTint.rgb;
     #endif
+}
+// TRIAL(T-129) Vehicles and some base parts have three colours of paint: the picture capGlow says where, cap.xy hold the second and third, see RayMaterials.Paint.
+float3 Unpacked(float c) { uint u = (uint)c; return pow(float3(u >> 16, u >> 8 & 255, u & 255) / 255.0, 2.2); }
+float3 Paint(Material m, float2 uv, float lod)
+{
+    if (!(m.ground & 1024)) return m.tint.rgb;
+    float3 at = AlbedoMaps.SampleLevel(Linear, float3(uv, m.capGlow), lod).rgb; return lerp(lerp(m.tint.rgb, Unpacked(m.cap.x), at.g), Unpacked(m.cap.y), at.b);
+}
+// TRIAL(T-128) Adds what the surface throws back by its shine (RayMaterials.ShineOf) to its colour. No surface gives back more than it gets.
+// Light that comes through a leaf (thin) gets multiplied by this colour later, but has nothing to do with shine.
+void WithShine(Material m, float2 uv, float lod, float perMetre, inout Hit h)
+{
+    if (!any(m.capTint.rgb > 0) || m.capAlbedo < 0) return;
+    float3 c = (Sharp(m.sharpCap) ? SharpAt(m.sharpCap, uv, perMetre) : AlbedoMaps.SampleLevel(Linear, float3(uv, m.capAlbedo), lod)).rgb * m.capTint.rgb, all = h.albedo + min(c, 1 - h.albedo);
+    h.thin *= h.albedo / max(all, 1e-4); h.albedo = all;
 }
 static const uint kSolid = 1, kLayers = 2, kOutside = 8; // which things a ray looks for: everything solid, or only the layers painted over the ground, or everything solid but the vehicle around the eye
 
@@ -212,6 +229,12 @@ Material VoxelLook(VoxelSeen v, float3 at, out Geometry g, out float2 uv, out ui
     float3 a = p[1] - p[0], b = p[2] - p[0], d = at - p[0]; float aa = dot(a, a), ab = dot(a, b), bb = dot(b, b), da = dot(d, a), db = dot(d, b), whole = aa * bb - ab * ab; float2 w = whole > 1e-20 ? saturate(float2(bb * da - ab * db, aa * db - ab * da) / whole) : 0; w /= max(w.x + w.y, 1);
     uv = HitUV(g, m, c, w); return m;
 }
+// Whether a ray meets the triangle from its front, whichever way round its thing is mirrored.
+bool VoxelFront(VoxelSeen v, Geometry g, float3 dir)
+{
+    Place t = Places[v.thing]; uint3 c = Triangle(g, v.triangle_ - (g.pad1 & 0x7fffffff)); float3 p = Position(g, c.x), a = Position(g, c.y) - p, b = Position(g, c.z) - p; float3x3 m = float3x3(t.x.xyz, t.y.xyz, t.z.xyz);
+    return dot(cross(mul(m, a), mul(m, b)), dir) * determinant(m) < 0;
+}
 bool VoxelHole(VoxelSeen v, float3 at) // cut-out leaves and grates
 {
     if (Places[v.thing].instance == ~0u) return true; Geometry g; float2 uv; uint i, k; Material m = VoxelLook(v, at, g, uv, i, k); return m.albedo >= 0 && m.cutoff > 0 && AlbedoMaps.SampleLevel(Linear, float3(uv, m.albedo), 1).a < m.cutoff;
@@ -224,11 +247,11 @@ Hit Trace(float3 from, float3 dir, float spread, float far, uint which = kSolid)
     Geometry g; float2 uv; uint part; float3 at = from + dir * v.dist; Material m = VoxelLook(v, at, g, uv, h.instance, part); Instance i = Instances[h.instance]; float lod = clamp(log2(v.dist * spread + 1), 0, 6), alpha;
     h.dist = v.dist; h.normal = v.normal; h.material = MaterialOf[i.firstMaterial + part]; h.strength = m.strength; h.nearby = m.nearby; h.clear = i.indoors ? 1 : Through(from, dir, h.dist);
     if (m.ground & 3) { Ground(m, at, h.normal, 1, lod, h.albedo, h.glow, alpha); h.glow *= i.glow; return h; }
-    h.albedo = saturate((m.albedo >= 0 ? AlbedoMaps.SampleLevel(Linear, float3(uv, m.albedo), lod).rgb : 1) * m.tint.rgb); float4 shine = m.glowMap < 0 ? 0 : GlowMaps.SampleLevel(Linear, float3(uv, m.glowMap), lod);
+    h.albedo = saturate((m.albedo >= 0 ? AlbedoMaps.SampleLevel(Linear, float3(uv, m.albedo), lod).rgb : 1) * Paint(m, uv, lod)); float4 shine = m.glowMap < 0 ? 0 : GlowMaps.SampleLevel(Linear, float3(uv, m.glowMap), lod);
     if (m.ground & 128) shine.rgb = shine.rgb * m.cap.rgb + h.albedo * (shine.a * m.cap.w);
     h.glow = m.glowMap >= 0 ? shine.rgb * m.glow.rgb * i.glow * (i.indoors ? 1 : lerp(1, m.glow.w, down.w)) : 0; if (m.ground & 8) h.glow = h.albedo * saturate(h.glow.g - 0.04 * m.glow.g);
     if ((m.ground & 80) && !(m.ground & 32)) { float most = max(h.albedo.r, max(h.albedo.g, h.albedo.b)); h.thin = h.albedo / max(most, 0.02) * min(0.25 * waves.y / max(most, 0.04), 8); }
-    return h;
+    WithShine(m, uv, lod, 0, h); return h;
 }
 #else
 Hit Trace(float3 from, float3 dir, float spread, float far, uint which = kSolid)
@@ -281,12 +304,12 @@ Hit Trace(float3 from, float3 dir, float spread, float far, uint which = kSolid)
         return h;
     }
     float perMetre = 0;
-    if (footprint > 0 && max(m.sharp, m.sharpGlow) >= 0)
+    if (footprint > 0 && max(m.sharp, max(m.sharpGlow, m.sharpCap)) >= 0)
     {
         float2 u0 = UV(g, t.x), a = (UV(g, t.y) - u0) * m.st.xy, b = (UV(g, t.z) - u0) * m.st.xy; float3x3 turn = (float3x3)q.CommittedObjectToWorld3x4();
         perMetre = sqrt(abs(a.x * b.y - a.y * b.x) / max(length(cross(mul(turn, Position(g, t.y) - p0), mul(turn, Position(g, t.z) - p0))), 1e-9));
     }
-    h.albedo = saturate((Sharp(m.sharp) ? SharpAt(m.sharp, uv, perMetre).rgb : m.albedo >= 0 ? AlbedoMaps.SampleLevel(Linear, float3(uv, m.albedo), lod).rgb : 1) * m.tint.rgb);
+    h.albedo = saturate((Sharp(m.sharp) ? SharpAt(m.sharp, uv, perMetre).rgb : m.albedo >= 0 ? AlbedoMaps.SampleLevel(Linear, float3(uv, m.albedo), lod).rgb : 1) * Paint(m, uv, lod));
     float4 shine = m.glowMap < 0 ? 0 : Sharp(m.sharpGlow) ? SharpAt(m.sharpGlow, uv, perMetre) : GlowMaps.SampleLevel(Linear, float3(uv, m.glowMap), lod);
     if (m.ground & 128) shine.rgb = shine.rgb * m.cap.rgb + h.albedo * (shine.a * m.cap.w); // creatures and plants that also glow in their own colour, where the glow picture's alpha says so
     h.glow = m.glowMap >= 0 ? shine.rgb * m.glow.rgb * Instances[h.instance].glow * (Instances[h.instance].indoors ? 1 : lerp(1, m.glow.w, down.w)) : 0; // outside, many things glow differently at night
@@ -294,7 +317,7 @@ Hit Trace(float3 from, float3 dir, float spread, float far, uint which = kSolid)
     // A quarter of the light comes through a leaf, however dark it looks from the front: kelp is nearly black there and glows green against the sun. On its way it passes the leaf's colour once more, so it comes out more colourful than what bounces off.
     // What the surface shows gets multiplied by its own colour later on, so that is taken out here.
     if ((m.ground & 80) && !(m.ground & 32)) { float most = max(h.albedo.r, max(h.albedo.g, h.albedo.b)); h.thin = h.albedo / max(most, 0.02) * min(0.25 * waves.y / max(most, 0.04), 8); }
-    return h;
+    WithShine(m, uv, lod, perMetre, h); return h;
 }
 #endif
 

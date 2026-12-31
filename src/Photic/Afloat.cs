@@ -11,11 +11,11 @@ namespace Photic
     public static class Afloat
     {
         private class Thing { public WorldForces Forces; public float Wide, Set, Weight, Before, Speed; public bool Rode; public int Slot, Since; public bool Told; public Vector3 Up = Vector3.up; }
-        private const int First = 2, Most = 30;   // slots of Sea.Ask; 0 is the camera, 1 is for tests
+        private const int First = 2, Most = 29;   // slots of Sea.Ask; 0 is the camera, 1 is for tests, the last one is Splashdown's
         private static readonly AccessTools.FieldRef<WorldForcesManager, List<WorldForces>> All = AccessTools.FieldRefAccess<WorldForcesManager, List<WorldForces>>("m_AllForces");
         private static readonly Dictionary<WorldForces, Thing> _things = new Dictionary<WorldForces, Thing>(); private static readonly Dictionary<Rigidbody, Thing> _bodies = new Dictionary<Rigidbody, Thing>();
         private static readonly List<Thing> _found = new List<Thing>(); private static readonly bool[] _taken = new bool[First + Most];
-        private static float _looked = -1, _before, _speed, _carried; private static int _beforeFrame = -100; private static LensWaterController _lens;
+        private static float _looked = -1, _carried; private static LensWaterController _lens;
 
         private static float Amount => Sea.Working && Settings.FloatOn.On ? Settings.Float : 0;
         /// How many things follow the waves now, and for tests: how high one of them has its water.
@@ -33,19 +33,19 @@ namespace Photic
             h.Patch(AccessTools.Method(typeof(UnderwaterMotor), nameof(UnderwaterMotor.UpdateMove)), prefix: new HarmonyMethod(typeof(Afloat), nameof(PutDown)), postfix: new HarmonyMethod(typeof(Afloat), nameof(Carry)));
         }
         /// Places in the game's code where the sea's level was found and replaced. Must be 5.
-        public static int Replaced { get; private set; }
+        public static int Replaced => _replaced.Count; private static readonly HashSet<MethodBase> _replaced = new HashSet<MethodBase>(); // one in each method; they are gone through again whenever somebody else patches one
         private static readonly MethodInfo Level = AccessTools.Method(typeof(Ocean), nameof(Ocean.GetOceanLevel));
         private static IEnumerable<CodeInstruction> AskForPlayer(IEnumerable<CodeInstruction> code, MethodBase original)
         {
             string ask = original.Name == "UpdateIsUnderwater" ? nameof(LevelForHead) : nameof(PlayerLevel);
-            foreach (var c in code) { if (c.Calls(Level)) { c.operand = AccessTools.Method(typeof(Afloat), ask); Replaced++; } yield return c; }
+            foreach (var c in code) { if (c.Calls(Level)) { c.operand = AccessTools.Method(typeof(Afloat), ask); _replaced.Add(original); } yield return c; }
         }
-        private static IEnumerable<CodeInstruction> AskForThing(IEnumerable<CodeInstruction> code)
+        private static IEnumerable<CodeInstruction> AskForThing(IEnumerable<CodeInstruction> code, MethodBase original)
         {
             foreach (var c in code)
             {
                 if (!c.Calls(Level)) { yield return c; continue; }
-                Replaced++; var self = new CodeInstruction(OpCodes.Ldarg_0); self.labels.AddRange(c.labels); c.labels.Clear(); yield return self;
+                _replaced.Add(original); var self = new CodeInstruction(OpCodes.Ldarg_0); self.labels.AddRange(c.labels); c.labels.Clear(); yield return self;
                 yield return new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(Afloat), nameof(LevelFor)));
             }
         }
@@ -54,9 +54,12 @@ namespace Photic
         /// The height by which the game decides whether the head is under water. Swimmers change that, waves don't: with every crest over the head the game would stop the breath, change the way of moving and halve the speed upwards.
         private static float LevelForHead()
         {
-            float level = PlayerLevel(); if (Time.time - _headAt > 0.1f || Player.main == null) return level; float y = Player.main.transform.position.y;
-            return _floats ? Mathf.Min(level, y - 0.01f) : _glides && y < level + Trough ? Mathf.Max(level, y + 0.01f) : level;
+            float level = PlayerLevel(); if (!Lately(_headAt) || Player.main == null) return level; float y = Player.main.transform.position.y;
+            if (_floats) return Mathf.Clamp(level, y - (Stands(Player.main.playerController, y - level) ? 0.7f : 0.09f), y - 0.01f); // nor is a trough that falls away below them a fall through the air, out of which they would plunge
+            return _glides && y < level + Trough ? Mathf.Max(level, y + 0.01f) : level;
         }
+        // More than 0.1 m above the water the game looks for ground below a swimmer, to let them stand up. Its ray starts above their own body and hits that, so in a trough they fell. This is the same ray without the body; without ground the game isn't let look.
+        private static bool Stands(PlayerController c, float above) => c.activeController.grounded || above > 0.1f && Physics.Raycast(c.transform.position, Vector3.down, above - 0.1f + c.standheight * 0.5f, ~(1 << LayerID.Player | 1 << 2), QueryTriggerInteraction.Ignore);
         private static float LevelFor(Component c)
         {
             var f = c is Vehicle v ? v.worldForces : c is Constructor b ? b.worldForces : null;
@@ -122,38 +125,47 @@ namespace Photic
         // By speed and not by place, or the game could not smooth it between two steps of its physics.
         private static float Smooth(float speed, float moved, float dt) => Mathf.Lerp(speed, Mathf.Clamp(moved / dt, -4, 4), 1 - Mathf.Exp(-dt / 0.08f)); // the height comes in once per picture, not once per step
         private static float Less(float deep) => Mathf.Exp(-Mathf.Max(0, deep) / 1.5f); // real water moves less with depth as well
+        // Not for the player, whom the game counts among the loose things as well: Carry does that, and both together lifted twice.
         private static void Ride()
         {
             float dt = Time.fixedDeltaTime;
             foreach (var t in _things.Values)
             {
                 if (t.Forces == null || !t.Told) { t.Rode = false; continue; } float moved = t.Set - t.Before; bool fresh = t.Rode; t.Before = t.Set; t.Rode = true;
-                var b = t.Forces.useRigidbody; if (!fresh || b == null || b.isKinematic || Mathf.Abs(t.Forces.underwaterGravity) > 0.2f) { t.Speed = 0; continue; }
+                var b = t.Forces.useRigidbody; if (!fresh || b == null || b.isKinematic || Mathf.Abs(t.Forces.underwaterGravity) > 0.2f || Player.main != null && b == Player.main.rigidBody) { t.Speed = 0; continue; }
                 float deep = t.Set - b.position.y, was = t.Speed; t.Speed = deep > -0.5f ? Smooth(was, moved, dt) : 0;
                 b.AddForce(Vector3.up * ((t.Speed - was + was * b.drag * dt) * Less(deep)), ForceMode.VelocityChange); // its drag is against the water, which moves along
             }
         }
         // Swimmers go up and down with the water. Their own motor works against still water, so it gets its speed without the wave, and the wave is added again after it.
-        // The drag of the motor has taken its part of that speed as well since. Taking all of it off made a speed against the wave of it, and the swimmer went only half the way up a crest.
-        private static void PutDown(UnderwaterMotor __instance) { if (_carried != 0 && __instance.rb != null) __instance.rb.velocity -= Vector3.up * (_carried * (Old ? 1 : Mathf.Max(0, 1 - __instance.rb.drag * Time.fixedDeltaTime))); _carried = 0; }
-        public static bool Old; // TRIAL(T-78): KI-82, the swimmer as before, to compare in "floating:swimmer"
+        // The game takes a step of its physics only every tenth of a second, and the drag eats a quarter of all speed in each: Left is what remains of it, both for lifting and for taking off again.
+        private static float Left(Rigidbody b) => Mathf.Max(0.1f, 1 - b.drag * Time.fixedDeltaTime);
+        private static bool Lately(float at) => Time.time - at < Time.fixedDeltaTime * 2.5f && Time.time >= at; // within the last two steps, however many pictures there are between them
+        private static void PutDown(UnderwaterMotor __instance) { _entered = __instance.transform.position.y; if (_carried != 0 && __instance.rb != null) __instance.rb.velocity -= Vector3.up * (_carried * Left(__instance.rb)); _carried = 0; }
         // Whoever has the head out of the water floats, until they want down: by the button, or by swimming where they look, from the angle on at which the game lets go of the surface too.
         // Swimmers in the game have no weight and nothing lifts them, so what a wave is ahead of them would add up. Floating, the head stays between these heights above the water; by themselves swimmers in the game get up to 0.52.
         private const float Low = 0.15f, High = 0.6f, Trough = 0.3f; // Trough: a running Seaglide needs water over the head, and is not stopped by a trough up to this deep
-        private static bool _floats, _glides; private static float _headAt = -1;
+        private const float Fastest = 7, Washed = 2.5f; // m/s, and metres: steep crests in the roughest sea go up by more than a metre in a tenth of a second. They wash over the head for a moment
+        private static bool _floats, _glides; private static float _headAt = -1, _steppedAt = -1, _entered, _lift;
         private static readonly AccessTools.FieldRef<PlayerMotor, Vector3> Wanted = AccessTools.FieldRefAccess<PlayerMotor, Vector3>("movementInputDirection");
         private static void Judge(UnderwaterMotor motor, Player p, float above)
         {
             var way = Wanted(motor); bool down = way.y < 0; way.y = 0; float aim = way.sqrMagnitude > 0 && motor.playerController.forwardReference != null ? (motor.playerController.forwardReference.rotation * way.normalized).y : 0;
+            if (Settings.FloatBack.On && aim < 0 && motor.playerController.forwardReference.forward.y > 0) aim = 0; // backwards while looking up points down too: a dive in the game, unless the player switches that off
             _glides = p.motorMode == Player.MotorMode.Seaglide && way.sqrMagnitude > 0 && aim < 0.1f;
-            _floats = !Old && !down && aim >= -0.3f && above > (_floats ? -1 : _glides ? Trough : 0); _glides &= !Old && !_floats; _headAt = Time.time;
+            bool climbed = motor.transform.position.y - _entered > 0.05f; // speeds act later: within its motor the game moves a swimmer only to put them onto something
+            _floats = !down && aim >= -0.3f && !climbed && (_floats ? above > -Washed : above > (_glides ? Trough : 0) && above < 0.8f); _glides &= !_floats; _headAt = Time.time;
         }
-        private static void Carry(UnderwaterMotor __instance)
+        private static void Carry(UnderwaterMotor __instance, ref Vector3 __result)
         {
-            float now = Sea.Here * Amount, moved = now - _before; bool fresh = Time.frameCount - _beforeFrame < 10; _before = now; _beforeFrame = Time.frameCount; var p = Player.main;
-            if (!fresh || p == null || Amount <= 0 || __instance.grounded || !p.IsUnderwaterForSwimming() || p.precursorOutOfWater || p.currentWaterPark != null || Mathf.Abs(p.GetWaterLevel() - PlayerLevel()) > 0.01f) { _speed = 0; _floats = _glides = false; return; } // in a pool of its own
-            float above = __instance.transform.position.y - PlayerLevel(); Judge(__instance, p, above);
-            _speed = Smooth(_speed, moved, Time.fixedDeltaTime); _carried = _speed * Less(-above); if (_floats) _carried += (Mathf.Clamp(above, Low, High) - above) * 5; __instance.rb.velocity += Vector3.up * _carried;
+            var p = Player.main; var b = __instance.rb; float now = Sea.Here * Amount, y = __instance.transform.position.y, above = y - PlayerLevel(), dt = Time.fixedDeltaTime; bool fresh = Lately(_steppedAt); _steppedAt = Time.time;
+            if (!fresh || p == null || Amount <= 0 || __instance.grounded || !p.IsUnderwaterForSwimming() || p.precursorOutOfWater || p.currentWaterPark != null || Mathf.Abs(p.GetWaterLevel() - PlayerLevel()) > 0.01f) { _lift = now * Less(-above); _floats = _glides = false; return; } // in a pool of its own
+            Judge(__instance, p, above);
+            // By height and not by speed: what a wave has lifted them is remembered and follows the wave, so it is gone when the wave is. Speeds added up to a slow sinking.
+            float step = Mathf.Clamp((now * Less(Ocean.GetOceanLevel() + _lift - y) - _lift) * (1 - Mathf.Exp(-dt / 0.08f)), -Fastest * dt, Fastest * dt), rise = step / dt; _lift += step;
+            // Who comes up fast doesn't leap out of the water: the game slows them only while a button is pressed.
+            var own = b.velocity; if (_floats) { own.y = Mathf.Clamp(own.y, -Mathf.Max(0, above - Low) * 5, Mathf.Max(0, High - above) * 5); /* the lower end: looking down a little and swimming pulled the head under */ rise = Mathf.Clamp(rise + (Mathf.Clamp(above, Low, High) - above) * 5, -Fastest, Fastest); }
+            _carried = rise / Left(b); b.velocity = own + Vector3.up * _carried; __result = b.velocity; // TRIAL(T-133): the camera bobs by this speed. Without the wave in it, it twitched by some millimetres at each step of the physics
         }
     }
 }

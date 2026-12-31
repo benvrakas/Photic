@@ -12,7 +12,9 @@
 Texture2D<float2> _In; RWTexture2D<float2> _Out;           // height now, height one step ago
 Texture2D<float2> _FrothIn; RWTexture2D<float2> _FrothOut; Texture2D<float2> _Around; float4 _AroundAt; // the wakes, 1 / their metres; fresh foam from things in the water; old foam
 Texture2DArray _SeaSlope, _SeaShift; Texture2D<float2> _CapsNear; float4 _CapsAt, _Break; int4 _CapsWindow; // foam of the waves; how far water must be pushed together to break, how sharply that starts
+#include "Calm.hlsl"
 Texture2D<float2> _CapsIn; RWTexture2D<float2> _CapsOut; Texture2D<float> _Shore; float4 _ShoreAt; // height of the ground near the surface; 1 / metres of its map, strength, height of the waves
+float4 _Floats[4]; // the lifepod and vehicle bays, which float in one place: middle, radius, how much they are in the water
 Texture2D<float4> _Walls; float4 _WallsAt; // way to the nearest outline of something upright in the water and how far that is, in shares of z; 1 / metres of the map, on, z: how far it looks, metres per point
  SamplerState trilinearRepeatSampler, linearRepeatSampler;
 struct Thing { float2 a, b; float wide, tall; float2 a0, b0; float white, tall0; }; // from end to end, half its width, how far it presses the water down, how much white water its hull makes; now and one step ago
@@ -115,7 +117,7 @@ Texture2D<float4> _FoamIn; RWTexture2D<float4> _FoamOut;
 void Froth(uint3 id : SV_DispatchThreadID)
 {
     float metre = _Set.x, dt = _Set.y; int2 at = Place(id.xy, _FrothWindow.xy, M); float2 p = (at + 0.5) * metre, world = p + _Drift.xy;
-    // TRIAL(T-69) Something upright near by: its distance, the way out from it and how squarely the waves run against it. Water thrown back from it takes the foam along.
+    // Something upright near by: its distance, the way out from it and how squarely the waves run against it. Water thrown back from it takes the foam along.
     float2 away = abs(at - _FrothWindow.xy) * metre, out_ = 0; float near = 1 - smoothstep(36, 44, max(away.x, away.y)), wall = 9, against = 0; float2 push = 0;
     [branch] if (_WallsAt.y > 0 && near > 0)
     {
@@ -138,18 +140,19 @@ void Froth(uint3 id : SV_DispatchThreadID)
     if (_ShoreAt.y > 0)
     {
         float ground = _Shore.SampleLevel(linearRepeatSampler, world * _ShoreAt.x, 0);
-        if (near > 0 && (ground > -1.6 || wall < 2))
+        [unroll] for (int k = 0; k < 4; k++) { float off = abs(distance(world, _Floats[k].xy) - _Floats[k].z); if (_Floats[k].w > 0 && off < wall) { wall = off; against = 0.75 * _Floats[k].w; } }
+        float open = 1 - Enclosed(world); near *= open; if (near > 0 && (ground > -1.6 || wall < 2))
         {
             float up = 0; [unroll] for (int j = 0; j < 4; j++) up += _SeaShift.SampleLevel(trilinearRepeatSampler, float3(world / _SeaSizes[j], j), max(0, log2(metre * 256 / _SeaSizes[j]))).y;
             float deep = up - ground, edge = saturate(1 - abs(deep - 0.15) / 0.45), shallow = saturate(1 - deep / 1.6) * step(0, deep), hit = saturate(up / max(_ShoreAt.z * 0.5, 0.05)), spots = saturate(0.55 + 0.6 * Soft(world.x * 2.1 + world.y * 1.3) * Soft(world.y * 2.7 - world.x * 0.9));
             float white = ground > -1.6 ? (edge * (0.35 + 2.2 * hit) + shallow * hit * 0.5) * spots : 0;
-            // A wall has no beach to run up: the white water reaches out from it as a wave comes in and shrinks back behind it, in tongues of uneven length. The solid walls of a room lie up to 0.2 m behind what one sees.
-            [branch] if (wall < 2) { float torn = saturate(0.2 + 0.9 * Rough(world) * spots), reach = 0.35 + torn * (0.5 + (0.9 + 0.8 * _ShoreAt.z) * hit) * against; white = max(white, saturate(2 - 2 * wall / reach) * (0.35 + 2.2 * hit) * (0.1 + 0.8 * torn) * against); }
+            // A wall has no beach to run up: the white water reaches out from it as a wave comes in and shrinks back behind it, in tongues of uneven length. As much of it, and as wide, as on a beach of medium slope.
+            [branch] if (wall < 2) { float torn = saturate(0.2 + 0.9 * Rough(world) * spots), reach = min(0.4 + torn * (1.4 + (1.6 + 0.8 * _ShoreAt.z) * hit) * against, 1.9); white = max(white, saturate(2 - 2 * wall / reach) * (0.35 + 2.2 * hit) * (0.08 + 1.2 * torn) * against); }
             foam.x = min(foam.x + white * (0.25 + 1.6 * _ShoreAt.z) * near * _ShoreAt.y * dt, 1.4);
         }
     }
     float caps = _CapsAt.z > 0 ? _CapsNear.SampleLevel(linearRepeatSampler, world * _CapsAt.z, 0).x : 0;
-    foam.y = min(foam.y * exp(-dt * 0.09) + (caps * 0.35 + foam.x * 0.3) * dt, 1); _FoamOut[id.xy] = max(foam, hull);
+    foam.y = min(foam.y * exp(-dt * 0.09) + (caps * 0.35 * (1 - Enclosed(world)) + foam.x * 0.3) * dt, 1); _FoamOut[id.xy] = max(foam, hull);
 }
 
 // The same foam farther out, coarser. x: the trail of large ships, which stays long after they have gone; y: old foam in streaks, fed by the same breaking waves as near the camera.

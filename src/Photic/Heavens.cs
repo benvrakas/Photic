@@ -113,7 +113,8 @@ namespace Photic
             double time = Watch.Clock; if (_lastTime < 0 || Math.Abs(time - _lastTime) > 20) { Painter.Restart(); _read = 0; } _lastTime = time;
             Weather.Tick(); var l = LookNow(sky, time); Cover = l.Cover; l.Rush = Hurry(l);
             Lightning.Tick(l.Cover, l.Base); if (Lightning.Bright > 0 && l.Flash.maxColorComponent <= 0) { l.Flash = Lightning.Glow; l.FlashFrom = Lightning.From; l.FlashFar = Lightning.Far; l.Brief = true; }
-            bool under = eye.y < -1.5f; // from below the round picture is enough, because the waves blur the sky anyway
+            var p = Player.main; bool rooms = p != null && (p.IsInsideWalkable() || !p.displaySurfaceWater); // TRIAL(T-116): out of a room below the sea a glass roof or a hole in a wreck can still show the open sky
+            bool under = Sea.Above(eye) > (rooms ? 12 : 1.5f); // from below the round picture is enough, because the waves blur the sky anyway. By the wave at the eye: in the trough of a storm it is metres below the still sea and yet in the air, and the sky was black (KI-100)
             Painter.Paint(l, new SkyPainter.View { Eye = eye, Corner = corner, Right = right, Down = down, X = x, Y = y, Z = z, Width = cam.pixelWidth, Height = cam.pixelHeight, Clouds = !under });
             Shader.SetGlobalFloat("_SkyShare", LampShare);
             if (!_reading && SystemInfo.supportsAsyncGPUReadback) { _reading = true; AsyncGPUReadback.Request(Painter.Sums, Read); }

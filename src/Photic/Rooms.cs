@@ -6,15 +6,17 @@ using UnityEngine.Rendering;
 
 namespace Photic
 {
-    /// TRIAL(T-90): decided by the test "air-inside". The air inside. While the eye is in a base, the Cyclops or the lifepod, the fog on the card (volume.hlsl) gets the rooms of it that hold air, as boxes: there is no water in them, only a faint haze, so the water's fog begins at the window.
+    /// The air inside (test "air-inside"). While the eye is in a base, the Cyclops or the lifepod, the fog on the card (volume.hlsl) gets the rooms of it that hold air, as boxes: there is no water in them, only a faint haze, so the water's fog begins at the window.
     /// Flooded rooms are left out, up to their water level, and so hold the water they stand in; the game's own fog in them goes. The game itself has no fog indoors, and seen through a window it begins at the eye.
-    /// Pockets of air under water (alien bases, caches) have the air of the surface instead of water.
+    /// Pockets of air under water (alien bases one walks in) have the air of the surface instead of water. The alien caches and the lab in the bone cave are flooded: their door leaves the player swimming (Precursor_Gun_Terminal2Door, motor mode None).
     public static unsafe class Rooms
     {
         public const int Most = 64;
         private const float Haze = 0.0015f; // share of light per metre at the slider's 1: across a large room 1.5 %. Water takes at least 1 % a metre
         private const float SurfaceHaze = 0.00015f; // as AirFog.cs
+        private const float Murk = 0.055f; // the same for *Flooded Room Murk* at 1: 10 m leave 58 % of the far wall.
         private struct Box { public Vector3 Low, High; }
+        private static readonly List<Box> _flooded = new List<Box>();
         private static readonly List<Box> _boxes = new List<Box>(); private static Transform _hull; private static float _next; private static object _of;
         /// The eye is in a base or ship whose rooms are known. The fog then holds for everything in the picture, not only for what is outdoors.
         public static bool Known { get; private set; }
@@ -29,9 +31,10 @@ namespace Photic
             Find(eye);
             fixed (float* to = v.Rooms)
             {
-                to[12] = Known ? _boxes.Count : 0; to[13] = Haze * Settings.RoomHaze; if (!Known) return;
+                to[12] = Known ? _boxes.Count : 0; to[13] = Haze * Settings.RoomHaze; to[15] = 0; if (!Known) return;
                 var m = _hull.worldToLocalMatrix; for (int r = 0; r < 3; r++) for (int c = 0; c < 4; c++) to[r * 4 + c] = m[r, c];
-                for (int i = 0; i < _boxes.Count; i++) { float* b = to + 16 + i * 8; b[0] = _boxes[i].Low.x; b[1] = _boxes[i].Low.y; b[2] = _boxes[i].Low.z; b[4] = _boxes[i].High.x; b[5] = _boxes[i].High.y; b[6] = _boxes[i].High.z; }
+                int wet = Settings.RoomMurk > 0 ? Mathf.Min(_flooded.Count, Most - _boxes.Count) : 0; to[15] = wet > 0 ? wet + Mathf.Min(Murk * Settings.RoomMurk, 0.9f) : 0;
+                for (int i = 0; i < _boxes.Count + wet; i++) { var one = i < _boxes.Count ? _boxes[i] : _flooded[i - _boxes.Count]; float* b = to + 16 + i * 8; b[0] = one.Low.x; b[1] = one.Low.y; b[2] = one.Low.z; b[4] = one.High.x; b[5] = one.High.y; b[6] = one.High.z; }
             }
         }
         /// For VolumeFog.shader, when the eye is above the sea: the grid adds up from the water line on, so the haze of the room comes from the light in its cells. -1: no rooms are known.
@@ -41,11 +44,11 @@ namespace Photic
         {
             var p = Player.main; var free = MainCameraControl.main != null ? MainCameraControl.main.GetComponent<FreecamController>() : null;
             Component of = !Settings.RoomsOn.On || p == null || !p.IsInsideWalkable() || free != null && free.GetActive() ? null : p.GetCurrentSub() != null ? (Component)p.GetCurrentSub() : p.currentEscapePod;
-            if (of == null) { Known = false; _of = null; _hull = null; _boxes.Clear(); return; }
+            if (of == null) { Known = false; _of = null; _hull = null; _boxes.Clear(); _flooded.Clear(); return; }
             if (ReferenceEquals(of, _of) && Time.unscaledTime < _next && _hull != null) return;
-            _of = of; _next = Time.unscaledTime + 0.3f; _boxes.Clear();
+            _of = of; _next = Time.unscaledTime + 0.3f; _boxes.Clear(); _flooded.Clear();
             var home = of.GetComponent<Base>(); if (home != null) { _hull = home.transform; OfBase(home, _hull.InverseTransformPoint(eye)); } else OfShip(of);
-            Known = _hull != null && _boxes.Count > 0;
+            Known = _hull != null && (_boxes.Count > 0 || home != null); // a base without a box is full of water
         }
 
         // ---- Bases: cells of 5 x 3.5 x 5 m ----
@@ -55,8 +58,8 @@ namespace Photic
         {
             var shape = home.Shape; int n = shape.Size; if (home.flowData == null || home.flowData.Length < n) return; if (_level.Length < n) _level = new float[n];
             for (int i = 0; i < n; i++) _level[i] = -1; var flood = home.GetComponent<BaseFloodSim>();
-            foreach (int i in home.OccupiedCellIndexes) if ((home.flowData[i] & 0x40) != 0) { float level = flood != null ? Mathf.Clamp01(LevelIn(flood, shape.GetPointAsInt3(i))) : 0; _level[i] = level > 0.98f ? -1 : level; } // 0x40: a room that can be flooded, so no foundation
-            var half = Base.halfCellSize; Vector3 At(Int3 c) => home.transform.InverseTransformPoint(home.GridToWorld(c));
+            foreach (int i in home.OccupiedCellIndexes) if ((home.flowData[i] & 0x40) != 0) { float level = flood != null ? Mathf.Clamp01(LevelIn(flood, shape.GetPointAsInt3(i))) : 0; _level[i] = level > 0.98f ? -1 : level; if (level > 0.02f) Water(shape.GetPointAsInt3(i), level); } // 0x40: a room that can be flooded, so no foundation
+            var half = Base.halfCellSize; Vector3 At(Int3 c) => home.transform.InverseTransformPoint(home.GridToWorld(c)); void Water(Int3 c, float level) { var low = At(c) - Base.halfCellSize; var size = Base.cellSize; size.y *= level > 0.98f ? 1 : level; _flooded.Add(new Box { Low = low, High = low + size }); }
             // Neighbours with the same water level become one box: along x, then z, then upwards.
             bool Same(int x0, int x1, int y, int z0, int z1, float level) { for (int z = z0; z <= z1; z++) for (int x = x0; x <= x1; x++) { int k = shape.GetIndex(x, y, z); if (k < 0 || k >= n || _level[k] < 0 || Mathf.Abs(_level[k] - level) > 0.01f) return false; } return true; }
             for (int y = 0; y < shape.y; y++) for (int z = 0; z < shape.z; z++) for (int x = 0; x < shape.x; x++)
@@ -66,8 +69,8 @@ namespace Photic
                 for (int k = z; k <= c; k++) for (int j = y; j <= b; j++) for (int i = x; i <= a; i++) _level[shape.GetIndex(i, j, k)] = -1;
                 var low = At(new Int3(x, y, z)) - half; low.y += level * Base.cellSize.y; _boxes.Add(new Box { Low = low, High = At(new Int3(a, b, c)) + half });
             }
-            if (_boxes.Count <= Most) return;
-            float Far(Box b) => (Vector3.Max(Vector3.Max(b.Low - eye, eye - b.High), Vector3.zero)).sqrMagnitude; _boxes.Sort((a, b) => Far(a).CompareTo(Far(b))); _boxes.RemoveRange(Most, _boxes.Count - Most);
+            float Far(Box b) => (Vector3.Max(Vector3.Max(b.Low - eye, eye - b.High), Vector3.zero)).sqrMagnitude; if (_flooded.Count > 1) _flooded.Sort((a, b) => Far(a).CompareTo(Far(b))); // the nearest count when there is not room for all
+            if (_boxes.Count > Most) { _boxes.Sort((a, b) => Far(a).CompareTo(Far(b))); _boxes.RemoveRange(Most, _boxes.Count - Most); }
         }
 
         // ---- Cyclops and lifepod: the shape that keeps the sea out of them, a small picture of distances to the hull, cut into slices along its longest side ----
@@ -108,16 +111,16 @@ namespace Photic
         internal static void Water(bool ours) { if (ours == _ours) return; _ours = ours; foreach (var w in UnityEngine.Object.FindObjectsOfType<BaseWaterPlane>()) Flood(w); }
 
         // ---- Pockets of air under water ----
-        private static readonly HashSet<string> _pockets = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "precursorCache" }; private static float _asked;
+        // The game's kinds of water that are air: places one walks in, by the triggers in their doors (PrecursorDoorMotorModeSetter: ForceWalk inside, Auto outside), or without any loss in the game's own list. Known by name, so that they are clear at once and from everywhere, also from the flooded side of a door.
+        // Not in here: Precursor_Gun_MoonPoolWater, PrecursorCache (flooded, its door says None), Precursor_LostRiverBase, PrecursorCave_GhostTree, Prison_Aquarium and its parts.
+        private static readonly HashSet<string> _pockets = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Precursor_Gun_InnerRooms", "Precursor_Gun_OuterRooms", "Precursor_Gun_ControlRoom", "Precursor_LavaCastleBase", "PrecursorThermalRoom", "Prison_Antechamber", "Prison_Moonpool", "Prison_UpperRoom", "PrecursorCave_MushroomForest", "PrecursorCave_KooshZone", "PrecursorCave_Cragfield" };
+        internal static bool Dry(string water) => _pockets.Contains(water);
+        /// Large boxes around the gun that only say that no loot lies there. The game's list of waters does not have the name, so they got its neutral water, green with the light of the strips, between the rooms and in their walls (KI-111). See WaterMap.NameAt.
+        // TRIAL(T-136): decided by air-inside:rooms, dry rooms clear from everywhere and the moonpool still water.
+        internal const string Wrap = "Precursor_Gun_NoLoot"; internal const float WrapDry = 8;
         /// Changes when WaterMap has to look at its levels again.
-        internal static float Stamp => Settings.RoomsOn.On ? 1000 + _pockets.Count * 10 + Settings.AirAmount : 0;
+        internal static float Stamp => Settings.RoomsOn.On ? 1000 + Settings.AirAmount : 0;
         /// How thick a kind of water is made: by its region, or as thin as the air at the surface where there is air. loss: per metre, in the game.
-        internal static float Level(string water, float loss) => Settings.RoomsOn.On && _pockets.Contains(water) ? Mathf.Clamp(SurfaceHaze * Settings.AirAmount / Mathf.Max(loss, 1e-6f), 1e-4f, 1) : RegionFog.Of(water);
-        /// Where the player walks in the dry under water, the game's kind of water there is air. Only names of alien places: a door switches a moment before one is through it.
-        internal static void Learn(Vector3 eye, WaterMap map)
-        {
-            if (Time.unscaledTime < _asked) return; _asked = Time.unscaledTime + 0.5f; var p = Player.main; if (p == null || !p.precursorOutOfWater || p.IsInsideWalkable() || eye.y > Ocean.GetOceanLevel()) return;
-            string name = map.NameHere(eye); if (name.StartsWith("precursor", StringComparison.OrdinalIgnoreCase) && name.IndexOf("water", StringComparison.OrdinalIgnoreCase) < 0 && _pockets.Add(name)) Plugin.Log.LogInfo("rooms: air in " + name);
-        }
+        internal static float Level(string water, float loss) => Settings.RoomsOn.On && Dry(water) ? Mathf.Clamp(SurfaceHaze * Settings.AirAmount / Mathf.Max(loss, 1e-6f), 1e-4f, 1) : RegionFog.Of(water);
     }
 }

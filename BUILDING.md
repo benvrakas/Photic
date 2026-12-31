@@ -41,8 +41,8 @@ Back up your saves first.
 | To | Files |
 |---|---|
 | `BepInEx\plugins` | `Photic.dll`, `src\Photic\photic.glow.txt`, `photic.shaders`, `photic.pictures`, `PhoticNative.dll`, `PhoticStart.dll`, `PhoticUpscale.dll`, `PhoticFrames.dll` |
-| `BepInEx\plugins`, for FSR | `amd_fidelityfx_loader_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` from the FidelityFX SDK |
-| `BepInEx\plugins`, for DLSS | `nvngx_dlss.dll`, `nvngx_dlssd.dll` and `nvngx_dlssg.dll` from the DLSS SDK |
+| `BepInEx\plugins`, for FSR 4 (optional) | `amd_fidelityfx_loader_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` from the FidelityFX SDK |
+| `BepInEx\plugins`, for DLSS (optional) | `nvngx_dlss.dll`, `nvngx_dlssd.dll` and `nvngx_dlssg.dll` from the DLSS SDK |
 | `BepInEx\patchers` | `Photic.EarlyStart.dll` |
 
 Start the game through Steam. F9 opens the menu. If starting on DirectX 12 fails twice, the game goes back to DirectX 11 by itself.

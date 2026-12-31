@@ -66,7 +66,7 @@ float3 SunLeft(float3 p)
 }
 
 // How waves gather and spread the sun's light at a point under water, 1 on average. Made by Ripples.compute. wide: metres over which it is blended.
-// Two maps: layers 0 to 3 are 64 m wide and fine, 4 to 7 wider and coarser. Where the fine one ends, the coarse one takes over bit by bit.
+// Two maps: layers 0 to 3 are 64 m wide and fine, 4 to 7 wider and coarser. Where the fine one ends, the coarse one takes over bit by bit. Layer 8, 256 m wide, is the soft light of the long waves far down.
 Texture2DArray<float> Ripples : register(t13);
 // How much each map counts at a place, and where that is on them; z = points per metre of the coarse one. steep: how suddenly a map ends, 8 = over the last quarter of the way from its middle.
 float3 NetShare(float2 at, float steep, out float2 near, out float2 far)
@@ -90,7 +90,12 @@ float3 Ripple(float3 p, float amount, float wide)
     float k = clamp(log(max(deep, 1e-3)) + 0.6, 0, 3), sum = 0;
     if (share.x > 0) sum += share.x * (Knots(Net(near, k, 0, log2(max(wide, 0.125) * 8))) - 1);
     if (share.y > 0) sum += share.y * (Knots(Net(far, k, 4, log2(max(wide * share.z, 1)))) - 1);
-    return max(0, 1 + sum * amount * min(deep, 1) * exp(-max(deep - 20, 0) / (25 * rippleFar.w)));
+    sum *= amount * min(deep, 1) * exp(-max(deep - 20, 0) / (25 * rippleFar.w));
+    if (netX.z > 0 && deep > 25) // where the net fades, the light of the long waves comes in
+    {
+        float2 low = (at - netX.xy) / 256, c = saturate(8 * (0.5 - abs(low))); if (c.x * c.y > 0) sum += (Ripples.SampleLevel(Linear, float3(low + 0.5, 8), log2(max(wide * 2, 1))) - 1) * c.x * c.y * netX.z * smoothstep(25, 50, deep) * exp(-max(deep - 50, 0) / (90 * rippleFar.w));
+    }
+    return max(0, 1 + sum);
 }
 
 // The same for beams in the water. Seen from the side, countless weak beams would blend into nothing. So every beam keeps the shape it has where the light is gathered best,
@@ -103,7 +108,7 @@ float Beams(float3 p, float amount, float wide)
     float2 near, far; float3 share = NetShare(p.xz + sunWet.xz * (deep / sunWet.y), 4, near, far); float mip = log2(max(wide, 0.125) * 8), sum = 0;
     if (share.x > 0) sum += share.x * (Shafts(Ripples.SampleLevel(Linear, float3(near, 3), mip), mip) - 1);
     if (share.y > 0) { mip = log2(max(wide * share.z, 1)); sum += share.y * (Shafts(Ripples.SampleLevel(Linear, float3(far, 7), mip), mip + 3 - log2(share.z)) - 1); }
-    return max(0, 1 + sum * amount * min(deep, 1) * exp(-max(deep - 25, 0) / (30 * rippleFar.w)));
+    return max(0, 1 + sum * amount * min(deep, 1) * exp(-max(deep - 25, 0) / 30));
 }
 
 // Fire has no surface that rays could hit. Its lamp shines from anywhere in the flames, not from one point in their middle.

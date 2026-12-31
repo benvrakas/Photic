@@ -4,7 +4,6 @@ float _PhoticCurve;      // 0 = cut off, as the game does; 1 = Natural; 2 = ACES
 float4 _PhoticCustom;    // Custom: toe (below 0 = faded blacks, above 0 = deep blacks), where bright parts start to be held back, light that becomes white, 1 = colours stay, 0 = they turn white
 float _PhoticHighlights; // Natural: 0 = bright parts stay strong until just before white, 2 = they are held back early
 
-float _PhoticHot; // TRIAL(T-87): 1 = strong red light turns orange, yellow and then white, as hot things do (KI-90); 0 = it turns pink
 // The brightest of the three colours follows the curve and the other two keep their share of it, so colours stay what they are. Only very strong light turns whiter.
 float3 Natural(float3 c)
 {
@@ -12,7 +11,8 @@ float3 Natural(float3 c)
     if (most <= knee) return c;
     float t = (most - knee) / (1 - knee), end = (white - knee) / (1 - knee), now = knee + (1 - knee) * min(1, t * (1 + t / (end * end)) / (1 + t));
     float over = most - now; float3 heat = c <= knee ? c : knee + (1 - knee) * min(1, (c - knee) / (1 - knee) * (1 + (c - knee) / (1 - knee) / (end * end)) / (1 + (c - knee) / (1 - knee))); // each colour by itself
-    float warm = _PhoticHot * saturate((c.r - max(c.g, c.b)) / c.r * 2) * saturate(1 - 2 * c.b / max(c.g, 1e-4)); c *= now / most;
+    // Strong red light turns orange, yellow and then white, as hot things do. Mixed with white like the others it was pink, and lava lost its pattern (KI-90).
+    float warm = saturate((c.r - max(c.g, c.b)) / c.r * 2) * saturate(1 - 2 * c.b / max(c.g, 1e-4)); c *= now / most;
     return lerp(lerp(c, now, 1 - 1 / (1 + 0.05 * over)), heat, warm);
 }
 // Stephen Hill's fit of the film industry's ACES look.

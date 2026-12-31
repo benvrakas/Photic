@@ -1,10 +1,20 @@
 # Packs the made series into the one file the mod loads (photic.pictures): BC7, BC5 for movement, with smaller copies of each frame.
 #   python pack.py <folder with .npz> <photic.pictures>
-# File: 'PHPIC1', text table with its length in front, then the pictures one after the other, each frame with all its sizes.
+# File: 'PHPICS', its version (FileVersion in src/Photic/Flat.cs), text table with its length in front, then the pictures one after the other, each frame with all its sizes.
 #   array <name> <format 7 or 5> <width> <sizes> <frames>      series <name> <array> <first frame> <frames> <widest movement>
-import sys, os, struct, numpy as np, etcpak
-from scipy.ndimage import zoom
-FINE = ('water-lump', 'water-lump-2', 'water-tongue', 'spray-lump', 'spray-tongue', 'ink'); FINE_SIZE, SOFT_SIZE = 384, 256
+import sys, os, re, struct, numpy as np, etcpak
+from scipy.ndimage import map_coordinates, zoom
+VERSION = int(re.search(r'FileVersion = (\d+)', open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../src/Photic/Flat.cs'), encoding='utf8').read()).group(1))
+FINE = ('water-lump', 'water-lump-2', 'water-tongue', 'spray-lump', 'spray-lump-2', 'spray-tongue', 'ink'); FINE_SIZE, SOFT_SIZE = 384, 256
+# Every second picture of these is left out, the movement carries over the gap: the one left out, worked out from its neighbours, cannot be told from the real one. Not so with flame (its tongues show double) and with water that tears.
+HALF = {'puff': True, 'puff-2': True, 'burst': False, 'fireball': False, 'ink': False}      # True: goes round without an end
+def over_two(m, loop):                                  # the first way, then the second from where that ended
+    n, g = len(m), m.shape[1]; Y, X = np.mgrid[0:g, 0:g].astype(np.float32); out = []
+    for i in range(0, n, 2):
+        a, b = m[i], m[(i + 1) % n]
+        if i + 1 < n or loop: a = a + np.stack([map_coordinates(b[..., k], [Y + a[..., 1] * g, X + a[..., 0] * g], order=1, mode='nearest') for k in (0, 1)], -1)
+        out.append(a)
+    return np.stack(out)
 def sized(a, n):
     if a.shape[1] == n: return a
     k = a[..., -1:]; a = np.concatenate([a[..., :-1] * k, k], -1) if a.shape[-1] == 4 else a; a = zoom(a, (1, n / a.shape[1], n / a.shape[2], 1), order=1, grid_mode=True, mode='nearest')
@@ -29,7 +39,7 @@ def main(src, dst):
     names = [n[:-4] for n in sorted(os.listdir(src)) if n.endswith('.npz')]; table = []; data = []; arrays = {}
     def add(arr, code, a, weight=None): b, s = frames(a, code, weight); q = arrays.setdefault(arr, [code, a.shape[1], s, 0, []]); q[3] += len(a); q[4].append(b)
     for n in names:
-        d = np.load(f'{src}/{n}.npz'); fine = n in FINE; S = FINE_SIZE if fine else SOFT_SIZE; mv = d['move'].astype(np.float32); wide = float(np.abs(mv).max()) + 1e-6; mv = zoom(mv, (1, S // 4 / mv.shape[1], S // 4 / mv.shape[2], 1), order=1) if mv.shape[1] != S // 4 else mv
+        d = dict(np.load(f'{src}/{n}.npz')); d.update({k: over_two(v.astype(np.float32), HALF[n]) if k == 'move' else v[::2] for k, v in d.items()} if n in HALF else {}); fine = n in FINE; S = FINE_SIZE if fine else SOFT_SIZE; mv = d['move'].astype(np.float32); wide = float(np.abs(mv).max()) + 1e-6; mv = zoom(mv, (1, S // 4 / mv.shape[1], S // 4 / mv.shape[2], 1), order=1) if mv.shape[1] != S // 4 else mv
         if 'frames' in d: a = d['frames'].astype(np.float32); a[..., :2] = a[..., :2] * 0.5 + 0.5
         elif fine: l, b = d['light'].astype(np.float32), d['more'].astype(np.float32); a = np.stack([(l[..., 0] - l[..., 1]) * 0.5 + 0.5, (l[..., 2] - b[..., 0]) * 0.5 + 0.5, b[..., 1], l[..., 3]], -1)   # ink: which way it is turned, light from the front, cover
         else: a = d['light'].astype(np.float32)
@@ -39,6 +49,6 @@ def main(src, dst):
     head = ''
     for k, (code, w, s, c, b) in arrays.items(): head += f'array {k} {code} {w} {s} {c}\n'; data += b
     head = (head + '\n'.join(table) + '\n').encode()
-    with open(dst, 'wb') as o: o.write(b'PHPIC1' + struct.pack('<i', len(head)) + head); [o.write(b) for b in data]
+    with open(dst, 'wb') as o: o.write(b'PHPICS' + struct.pack('<i', VERSION) + struct.pack('<i', len(head)) + head); [o.write(b) for b in data]
     print(head.decode(), os.path.getsize(dst) / 1e6, 'MB')
 if __name__ == '__main__': main(*sys.argv[1:3])

@@ -18,12 +18,6 @@ float4 _AirWind;                               // metres the whole layer has dri
 struct Shine { float3 at; float range; float3 color; float outer; float3 dir; float inner; }; StructuredBuffer<Shine> _AirLamps; uint _AirLampCount;
 
 // ---- Shape of the mist ----
-float Hash(int3 p) { uint3 q = uint3(p) * uint3(1597334673u, 3812015801u, 2798796415u); uint n = (q.x ^ q.y ^ q.z) * 1597334673u; n ^= n >> 15; n *= 2246822519u; n ^= n >> 13; return (n & 0xffffff) / 16777215.0; }
-float Noise(float3 x)
-{
-    int3 i = floor(x); float3 f = x - i; f = f * f * f * (f * (f * 6 - 15) + 10); const int2 o = int2(0, 1);
-    return lerp(lerp(lerp(Hash(i), Hash(i + o.yxx), f.x), lerp(Hash(i + o.xyx), Hash(i + o.yyx), f.x), f.y), lerp(lerp(Hash(i + o.xxy), Hash(i + o.yxy), f.x), lerp(Hash(i + o.xyy), Hash(i + o.yyy), f.x), f.y), f.z);
-}
 // The place in the wind's own directions: along it, across it.
 float2 InWind(float2 p) { const float2 wind = float2(0.765, 0.644); p += _AirWind.xy; return float2(dot(p, wind), dot(p, float2(-wind.y, wind.x))); }
 // Banks and gaps of about a kilometre, then smaller ones down to 30 m, all drawn out along the wind. In time each of them only forms and fades where it is.

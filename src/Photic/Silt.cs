@@ -38,19 +38,23 @@ namespace Photic
         /// A puff of dust from something that hits the ground. mass as in KickedUp.Add.
         internal static void Throw(Vector3 at, float size, float mass, Vector3 speed) { if (_thrown.Count < 8) _thrown.Add(new Mover { At = at, Speed = speed, Size = Mathf.Max(0.6f, size * 0.7f), Loose = 1, Thrown = mass / (size * size * size * 0.8f), Rank = 1000 }); }
 
+        /// Silt that is simply there from now on, whirled up by something. much: light it takes per metre in the middle.
+        internal static void Puff(Vector3 at, float wide, float much, Vector3 speed) { if (_thrown.Count < 8) _thrown.Add(new Mover { At = at, Speed = speed, Size = wide, Loose = 1, Thrown = much, Rank = 1000 }); }
+
         /// Water that is pushed for a moment: a dive into the sand, a heavy foot. What it raises is up to the ground, like the wake of whatever swims.
         internal static void Jolt(Vector3 at, Vector3 speed, float size, float loose, float seconds) { if (_jolts.Count >= 8) _jolts.RemoveAt(0); _jolts.Add((new Mover { At = at, Speed = speed, Size = size, Loose = loose, Rank = 500 }, Time.time + seconds)); Mark(at); }
         private static readonly List<(Mover it, float until)> _jolts = new List<(Mover, float)>();
 
+        private static float _owed; // seconds that the next step makes up for, when only every second frame has one
         internal static unsafe void Fill(ref NativeRays.Volume v, Vector3 eye)
         {
-            _eye = eye; float dt = Time.deltaTime; bool on = On; fixed (int* box = v.Silt) fixed (float* step = v.SiltStep) fixed (float* to = v.Movers)
+            _eye = eye; float dt = Time.deltaTime + _owed; _owed = 0; if (Settings.WaterRate.On && (Time.frameCount & 1) != 0) { _owed = dt; dt = 0; } bool on = On; fixed (int* box = v.Silt) fixed (float* step = v.SiltStep) fixed (float* to = v.Movers)
             {
-                for (int i = 0; i < Most * 12; i++) to[i] = 0; to[9] = Settings.SiltGround; /* a free place in the first of them */ for (int i = 0; i < 8; i++) { box[i] = 0; step[i] = 0; }
+                for (int i = 0; i < Most * 12; i++) to[i] = 0; to[9] = Settings.SiltGround; to[10] = Settings.SiltBillows; to[11] = Settings.SiltFine; /* free places in the first of them */ for (int i = 0; i < 8; i++) { box[i] = 0; step[i] = 0; }
                 v.NewSediment = IntPtr.Zero; v.SiltLook = new Vector4(3 / Mathf.Max(0.5f, Settings.SiltSight), 0, 0, Mathf.Max(0.05f, Settings.SiltThick)); if (!on) { _known = false; _movers.Clear(); _was.Clear(); _thrown.Clear(); _jolts.Clear(); _spots.Clear(); _empty = 0; _frame = -1; return; }
                 box[0] = Mathf.FloorToInt(eye.x / Cell) - 40; box[1] = Mathf.FloorToInt(eye.y / Cell) - 40; box[2] = Mathf.FloorToInt(eye.z / Cell) - 40; box[3] = 1; _frame = Time.frameCount;
                 float life = Mathf.Max(5, Settings.KickTime); step[0] = Mathf.Min(dt, 0.05f); step[1] = 0.6f * Settings.Kick; Sediment.Fill(ref v, eye); step[2] = life * 10; step[3] = life * 1.6f; _stir = Mathf.Max(_stir * Mathf.Exp(-dt / 6), Mathf.Clamp01(_top / 2 - 0.4f)); float calm = Mathf.Lerp(0.3f, 1, _stir); step[4] = Settings.SiltSwirl * calm; step[5] = Mathf.Repeat(Time.time, 3600); step[6] = Settings.SiltRise * calm; step[7] = KickedUp.Endless ? 1 + Settings.SiltWisps : -Settings.SiltWisps; bool rest = Rest(eye, dt); box[3] = rest ? 3 : _rested ? 9 : 1; if (dt > 0) _rested = rest;
-                _movers.Clear(); _top = 0; if (dt <= 0) return; // Rest has looked at those of the last frame
+                CreatureDust.Bursts(to); _movers.Clear(); _top = 0; if (dt <= 0) return; // Rest has looked at those of the last frame
                 var p = Player.main; if (p != null)
                 {
                     var at = p.transform.position; var way = (at - _playerWas) / dt; bool jumped = !_known || way.sqrMagnitude > 40 * 40; _playerWas = at; _known = true; _way = jumped ? Vector3.zero : Vector3.Lerp(way, _way, Mathf.Exp(-dt * 12));

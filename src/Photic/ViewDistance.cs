@@ -17,9 +17,46 @@ namespace Photic
         public static bool Loading => LargeWorldStreamer.main != null && LargeWorldStreamer.main.streamerV2 != null && (bool)Reloading.GetValue(LargeWorldStreamer.main.streamerV2);
         private static readonly System.Reflection.FieldInfo Reloading = AccessTools.Field(typeof(WorldStreamer), "reloading");
 
-        private static float _ground = 512, _things = 224;
-        /// How far the world is loaded, in metres: terrain, and things either as the game loads them or as our simple models.
-        public static float Edge => Mathf.Clamp(Mathf.Min(_map ? 5000 : _ground, Mathf.Max(Settings.FarThings, _things)), 60, 5000);
+        /// Up to here the world is loaded for certain, in metres: what the slider says, less the half block by which its end can lie nearer. Under water the Distance Fade closes here (WaterFog.Haze).
+        public static float Edge { get; private set; } = 192;
+        private static int _side = 7, _last = 8, _maps = 7; // blocks of the third terrain level, of the fourth and of the map, from one side to the other
+        private static void Measure() => Edge = Sure(_side, (int)Block);
+        // The nearest end of a level for the worst place of the player. A block also needs the map around it, which comes in blocks of 160 m, and at some settings that ends first.
+        private static float Sure(int side, int block)
+        {
+            float least = 5000;
+            for (int x = 0; x < 640; x++) // after that both grids lie the same way again
+            {
+                Span(x, side, block, out int first, out int last); least = Mathf.Min(least, x - first * block, (last + 1) * block - x);
+            }
+            return Mathf.Max(least, 60);
+        }
+        // The first and the last block of a level that can be loaded with the player at x.
+        private static void Span(int x, int side, int block, out int first, out int last)
+        {
+            const int map = 160, round = 24; int from = (x / map - _maps / 2) * map, to = from + _maps * map; first = x / block - side / 2; last = first + side - 1;
+            while (first * block - round < from) first++; while ((last + 1) * block + round > to) last--;
+        }
+
+        /// Whether the game has loaded the ground at a place, in any detail. A block without any rock in it counts as loaded.
+        public static bool HasGround(Vector3 at)
+        {
+            var s = LargeWorldStreamer.main != null ? LargeWorldStreamer.main.streamerV2 : null; if (s == null || s.clipmapStreamer == null) return false; var p = (Int3)s.transform.InverseTransformPoint(at);
+            for (int i = _map ? 4 : 3; i > 0; i--) { var l = s.clipmapStreamer.GetLevel(i); if (l != null && ClipmapCell.IsLoaded(l.GetCell(Int3.FloorDiv(p, l.cellSize)))) return true; } return false;
+        }
+        /// TRIAL(T-125): where the ground ends on each side (least x and z, greatest x and z): the fourth level, blocks of 128 m, of which an even number leaves one side a block shorter. Blocks that go once the player has moved 30 m on
+        /// count as gone already, and beyond "now", what was the end before, only blocks that are there. at: at the height of the sea.
+        internal static Vector4 GroundEnds(Vector3 at, Vector4 now)
+        {
+            if (_map) return new Vector4(-1e5f, -1e5f, 1e5f, 1e5f); var s = LargeWorldStreamer.main != null ? LargeWorldStreamer.main.streamerV2 : null; var l = s != null && s.clipmapStreamer != null ? s.clipmapStreamer.GetLevel(3) : null; if (l == null) return now;
+            Vector3 p = s.transform.InverseTransformPoint(at), off = at - p; int size = l.cellSize, y = Mathf.FloorToInt(p.y / size); int Of(float v) => Mathf.FloorToInt(v / size);
+            void Both(float v, out int first, out int last) { Span((int)v - 30, _last, size, out int a, out int b); Span((int)v + 30, _last, size, out first, out last); first = Mathf.Max(first, a); last = Mathf.Min(last, b); }
+            Both(p.x, out int x0, out int x1); Both(p.z, out int z0, out int z1); bool There(int x, int z) => ClipmapCell.IsLoaded(l.GetCell(new Int3(x, y, z))) && ClipmapCell.IsLoaded(l.GetCell(new Int3(x, y + 1, z)));
+            bool Row(int x, int z, bool alongX) { if (alongX) { for (int i = x0; i <= x1; i++) if (!There(i, z)) return false; } else for (int i = z0; i <= z1; i++) if (!There(x, i)) return false; return true; }
+            int a0 = Mathf.Clamp(Of(now.x - off.x), x0, Of(p.x)), b0 = Mathf.Clamp(Of(now.y - off.z), z0, Of(p.z)), a1 = Mathf.Clamp(Of(now.z - off.x - 1), Of(p.x), x1), b1 = Mathf.Clamp(Of(now.w - off.z - 1), Of(p.z), z1);
+            while (a0 > x0 && Row(a0 - 1, 0, false)) a0--; while (a1 < x1 && Row(a1 + 1, 0, false)) a1++; while (b0 > z0 && Row(0, b0 - 1, true)) b0--; while (b1 < z1 && Row(0, b1 + 1, true)) b1++;
+            return new Vector4(a0 * size + off.x, b0 * size + off.z, (a1 + 1) * size + off.x, (b1 + 1) * size + off.z);
+        }
 
         // Plants and props have two to four models of different detail, and this one number of Unity's says how large they must be on the screen for each. The game never sets it itself.
         private static float _bias, _theirs;
@@ -60,7 +97,7 @@ namespace Photic
 
         internal static void Install(Harmony h)
         {
-            Ground.Install(h); Relief.Install(h); RawShine.Install(h);
+            Ground.Install(h); Relief.Install(h); RawShine.Install(h); Glossy.Install(h);
             h.Patch(AccessTools.Method(typeof(WorldStreamer), "ParseStreamingSettings"), postfix: new HarmonyMethod(typeof(ViewDistance), nameof(Streaming)));
             h.Patch(AccessTools.Method(typeof(WorldStreamer), "ParseClipmapSettings"), postfix: new HarmonyMethod(typeof(ViewDistance), nameof(Terrain)));
             h.Patch(AccessTools.Method(typeof(LargeWorldStreamer), "LoadSettings"), postfix: new HarmonyMethod(typeof(ViewDistance), nameof(Objects)));
@@ -93,16 +130,15 @@ namespace Photic
         // Blocks of terrain per side, for a level that has "normal" of them in the game. Odd numbers keep the player in the middle.
         private static int Side(int normal, float by) => Mathf.RoundToInt((normal * by - 1) / 2) * 2 + 1;
 
-        public static bool NineOnly; // TRIAL(T-83): for the test
         private static void Streaming(LargeWorldStreamer.Settings __result)
         {
             // The map in blocks of 160 m. The game keeps 5 to each side, 320 to 400 m, but its fourth level reaches 512 m and more: a cave that goes on further had no wall there, and in clear water that hole shone.
-            int side = Settings.View > 2.85f && !NineOnly ? 11 : Settings.View > 2 ? 9 : 7; // TRIAL(T-83): from 2.86 on the third level reaches up to 704 m, 9 blocks only 640 m for certain
+            int side = Settings.View > 2.85f ? 11 : Settings.View > 2 ? 9 : 7; // at 3 times the third level reaches up to 704 m, 9 blocks only 640 m for certain: 176 of the 576 blocks of the fourth level then never came (T-83)
             __result.octreesSettings.batchesPerSide = Mathf.Max(side, __result.octreesSettings.batchesPerSide);
-            if (!Settings.FullMap.On) return;
+            _maps = __result.octreesSettings.batchesPerSide; Measure(); if (!Settings.FullMap.On) return;
             // The fourth level reaches 512 to 640 m around the player, but the game keeps only 320 to 400 m of the detailed map loaded. Blocks past
             // that never appear, so their whole coarse block of 256 m stayed, as near as 150 m: the other half of KI-11.
-            __result.octreesSettings.batchesPerSide = Mathf.Max(9, __result.octreesSettings.batchesPerSide); __result.octreesSettings.batchesVertically = 7;
+            _maps = __result.octreesSettings.batchesPerSide = Mathf.Max(9, __result.octreesSettings.batchesPerSide); Measure(); __result.octreesSettings.batchesVertically = 7;
             // The whole map is 26 x 20 x 26 of them. Only the coarsest shape is kept in memory for this level.
             var far = __result.lowDetailOctreesSettings;
             far.batchesPerSide = 26; far.batchesVertically = 20;
@@ -118,7 +154,7 @@ namespace Photic
                 l.chunksPerSide = Side(l.chunksPerSide, _distance); l.chunksVertically = Side(l.chunksVertically, 1 + (_distance - 1) * 0.6f);
             }
             var last = __result.levels[3]; if (_distance > 1.3f && !_map) last.chunksPerSide = 12;
-            _ground = last.chunksPerSide * (__result.chunkMeshRes << 3) / 2f; _things = __result.levels[2].chunksPerSide * (__result.chunkMeshRes << 2) / 2f;
+            _side = __result.levels[2].chunksPerSide; _last = last.chunksPerSide; Measure();
             // The same reach in more or less detail: how far the simplified shape may be off, how many kinds of ground a block shows, and for much more detail also twice as many points along each side.
             if (_detail != 1) for (int i = 1; i < 4; i++) { var l = __result.levels[i]; l.visual.simplify.maxError /= _detail; if (_detail >= 1.5f) l.maxBlockTypes *= 2; if (_detail >= 2 && l.downsamples > 0) l.downsamples--; }
             // Above 2, grass (T-63): the second level loses its thinning, and the third, twice as far out, gets grass too, which the game never gives it. A second step of finer points

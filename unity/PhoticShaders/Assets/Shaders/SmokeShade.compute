@@ -1,0 +1,25 @@
+// How much sun, sky and firelight get through a great column of smoke, in a coarse box around it (SmokeShade.cs). Effects.shader and the others look it up for every point of a puff (EffectLight.hlsl).
+#pragma kernel Fill
+RWTexture3D<float4> _Out; float4 _Low, _Cell; // the box: its corner; size of a cell. _Cell.w: strength
+float4 _Puffs[192], _Thick[192];              // middle, radius; thickness from front to back through the middle
+float4 _Eye, _ToSun; int _Count, _From;       // _From: first layer of this frame
+float4 _FxFire[16];
+// What all puffs together take away on the way from p along the direction d, up to the distance far.
+float Way(float3 p, float3 d, float far)
+{
+    float sum = 0;
+    for (int i = 0; i < _Count; i++)
+    {
+        float3 q = _Puffs[i].xyz - p; float r = _Puffs[i].w, along = dot(q, d), side = dot(q, q) - along * along, k = exp(-side / (r * r) * 2);
+        if (k < 0.02) continue; sum += _Thick[i].x * k * (smoothstep(-r, r, along) - smoothstep(-r, r, along - far)); // share of the puff that lies in between
+    }
+    return max(sum, 0) * _Cell.w;
+}
+[numthreads(4, 4, 4)]
+void Fill(uint3 id : SV_DispatchThreadID)
+{
+    id.z += _From; float3 p = _Low.xyz + (id + 0.5) * _Cell.xyz, e = _Eye.xyz - p; float far = max(length(e), 1), fire = 0, all = 0;
+    for (int i = 0; i < 6; i++) { if (_FxFire[i].y < -9000) continue; float3 d = _FxFire[i].xyz - p; float l = max(length(d), 1), r = _FxFire[i].w, w = r * r / (r * r + l * l); fire += w * exp(-0.7 * Way(p, d / l, l)); all += w; }
+    // Light wanders through smoke in many small turns, so its depths are never quite black.
+    float sun = Way(p, _ToSun.xyz, 1e5); _Out[id] = float4(0.88 * exp(-sun) + 0.12 * exp(-0.25 * sun), exp(-0.6 * Way(p, float3(0, 1, 0), 1e5)), all > 0 ? fire / all : 1, exp(-Way(p, e / far, far)));
+}

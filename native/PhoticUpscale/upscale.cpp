@@ -6,7 +6,6 @@
 #include "dlssg.h"
 #include "screen_watch.h"
 #include "ngx_lock.h"
-#include "ffx_functions.h"
 #include "IUnityInterface.h"
 #include "IUnityGraphics.h"
 #include "IUnityGraphicsD3D12.h"
@@ -30,7 +29,7 @@ struct Job
     ID3D12Resource *color, *depth, *motion, *output;
     float jitterX, jitterY, deltaMs, preExposure;
     uint32_t smallW, smallH, fullW, fullH;
-    uint32_t reset, model, on, fsr;
+    uint32_t reset, model, on, fsr;             // fsr: 1 = AMD's signed files if they are there, 2 = always the built-in one
     float motionX, motionY;                     // turns the motion picture's numbers into pixels of the small picture, from now to before
     float nearest, farthest, tall, sharpness;   // only for FSR
     ID3D12Resource *diffuse, *specular, *normals, *hit; // only for ray reconstruction: colour of the surface and of its shine, normal with roughness, how far reflected things are
@@ -99,9 +98,9 @@ static void AtMarker(ID3D12GraphicsCommandList* list, UINT id)
     }
     if (j.fsr)
     {
-        if (!ffx.Create) return;
+        if (!fsr::Ready()) return;
         if (g_queries) list->EndQuery(g_queries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, t * 2);
-        fsr::Settings s = { j.color, j.depth, j.motion, j.output, j.jitterX, j.jitterY, j.deltaMs, j.motionX, j.motionY, j.nearest, j.farthest, j.tall, j.sharpness, j.smallW, j.smallH, j.fullW, j.fullH, j.reset != 0 };
+        fsr::Settings s = { j.color, j.depth, j.motion, j.output, j.jitterX, j.jitterY, j.deltaMs, j.motionX, j.motionY, j.nearest, j.farthest, j.tall, j.sharpness, j.smallW, j.smallH, j.fullW, j.fullH, j.reset != 0, j.fsr == 2 };
         bool made; uint32_t r = fsr::Draw(list, g_device, s, made); if (made) g_stats.created++;
         if (r) { g_stats.lastError = r; if (g_stats.failed++ < 5) Log("FSR failed: %u", r); } else g_stats.drawn++;
         Measured(list, t); return;
@@ -187,8 +186,8 @@ API void* SNU_HdrJob(const HdrJob* j) { static HdrJob jobs[64]; static uint32_t 
 API void SNU_GetHdr(HdrStats* s) { *s = hdr::Get(); }
 /// Lets the marker work without DLSS, for frame generation alone.
 API int SNU_StartMarker() { std::lock_guard<std::mutex> hold(g_lock); return g_device && hooks::InstallMarker(g_device, AtMarker) ? 1 : 0; }
-/// 1 = FSR upscaling can be used.
-API int SNU_StartFsr(const wchar_t* folder) { std::lock_guard<std::mutex> hold(g_lock); if (!g_device || !LoadFfx(folder) || !hooks::InstallMarker(g_device, AtMarker)) return 0; if (!g_queries) MakeTimer(); return 1; }
+/// 1 = FSR upscaling can be used. withSigned: AMD's signed files are there too. May be called again when they have been added.
+API int SNU_StartFsr(const wchar_t* folder, int withSigned) { std::lock_guard<std::mutex> hold(g_lock); if (!g_device || !fsr::Load(folder, withSigned != 0) || !hooks::InstallMarker(g_device, AtMarker)) return 0; if (!g_queries) MakeTimer(); return 1; }
 API void* SNU_FrameJob(const FrameJob* j) { static FrameJob jobs[64]; static uint32_t next; std::lock_guard<std::mutex> hold(g_lock); auto* at = &jobs[next++ % 64]; *at = *j; return at; }
 API void SNU_GetFrameStats(FrameStats* s) { *s = framegen::Get(); }
 API int SNU_DumpFrames(int pictures) { return framegen::Dump(pictures) ? 1 : 0; }

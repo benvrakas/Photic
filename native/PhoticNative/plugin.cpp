@@ -47,6 +47,7 @@
 #include "voxelnew.h"
 #include "voxelready.h"
 #include "voxelfill.h"
+#include "voxelwide.h"
 #include "../PhoticUpscale/frame_hooks.h"
 
 using Microsoft::WRL::ComPtr;
@@ -89,7 +90,7 @@ struct FrameParams
 struct VolumeParams
 {
     uint32_t grid[4]; float depth[4], fog[4], ambient[4], sun[4], air[4], water[3][4], light[3][4]; int32_t moved[3][4]; float fit[4], tune[4], clouds[128][3][4];
-    int32_t silt[4], siltWas[4]; float siltStep[4], siltMore[4], movers[16][3][4], points[64][4], siltLook[4]; int32_t sediment[4], siltFar[4], siltFarWas[4]; float other[4], rooms[132][4]; /* Rooms.cs */ // silt.hlsl; siltWas, sediment, siltFar and siltFarWas are filled in here
+    int32_t silt[4], siltWas[4]; float siltStep[4], siltMore[4], movers[16][3][4], points[64][4], siltLook[4]; int32_t sediment[4], siltFar[4], siltFarWas[4]; float other[4], rooms[132][4]; /* Rooms.cs */ uint32_t bare[4]; /* RayLamps.cs */ // silt.hlsl; siltWas, sediment, siltFar and siltFarWas are filled in here
     // Up to here it is the constant buffer of volume.hlsl.
     void *sumLight, *sumThrough, *fitLoss, *fitGlow, *lightHere, *pointsOut;
     const float* newWater[3];                  // 32x32x32 cells of 12 numbers when a level has changed: loss + clear zone, scatter + sun, glow
@@ -475,7 +476,7 @@ static ComPtr<ID3D12Resource> g_scratch, g_tlas, g_tlasScratch;
 static uint64_t g_scratchSize = 32u << 20;
 struct Table { ComPtr<ID3D12Resource> res; uint64_t size = 0; };
 static Table g_tInstances, g_tGeometries, g_tMaterialOf, g_tMaterials;
-static bool g_tlasReady;
+static bool g_tlasReady, g_cubes, g_tlasOld; // g_cubes: the last picture was lit from voxels, so nothing keeps up the scene for rays; g_tlasOld: it has not been kept up and has to be built before the next ray
 static Stats g_stats;
 static Packet g_params[64];
 // For tests: passes that are left out, to find the one that upsets the card. 1 rays of the picture, 2 fog and light grid, 4 sea, 8 smoothing and light memory, 16 glass, 32 bending of animated shapes, 64 points of light found in the scene, 128 all of it, only the scene is kept up to date
@@ -958,6 +959,7 @@ static void BendMeshes(Slot& s, const std::vector<Bend>& bends, const std::vecto
     uint64_t at = 0;
     for (Mesh* m : now)
     {
+        if (g_cubes && m->built) continue; // follows with its next move once rays are back
         if (!g_rays) { if (!m->built) { m->built = true; m->triangles = m->rest->triangles; g_sceneDirty = true; } continue; }
         Mesh& r = *m->rest; const MeshDesc& d = r.d; std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geo; uint32_t idxAt = IndicesAt(d);
         for (auto& sub : r.subs)
@@ -992,7 +994,7 @@ static void BuildTopLevel(Slot& s)
     auto& tlas = g_tlasDescs;
     g_moved = false; g_tlasReady = false; g_placesOld = true;
     if (tlas.empty()) return;
-    if (!g_rays) { g_tlasReady = true; return; }
+    if (!g_rays || g_cubes) { g_tlasReady = true; g_tlasOld = g_rays; return; } g_tlasOld = false;
     uint64_t at;
     if (!Upload(s, tlas.data(), tlas.size() * sizeof tlas[0], at)) { Log("too many objects for the upload buffer"); return; }
     D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC d = {};
@@ -1226,7 +1228,7 @@ static void FindGlow(Slot& s, const FrameParams& p)
     for (auto& g : g_glowing)
     {
         if (g.set->state != 0) continue;
-        { int kind = g_scene.materials[g.material].ground; if ((kind & 3) && !(kind & 4) && ++g.set->waited < 30) continue; } // TRIAL(T-85): the layers over it may come some frames later, and they decide what of it is seen
+        { int kind = g_scene.materials[g.material].ground; if ((kind & 3) && !(kind & 4) && ++g.set->waited < 30) continue; } // The layers over it may come some frames later, and they decide what of it is seen
         uint32_t split = g_scene.materials[g.material].ground & 3 ? (g.triangles < 500 ? 2 : 1) : g.triangles < 200 ? 4 : g.triangles < 3000 ? 2 : 1, count = g.triangles * split * split;
         if (count > 200000) { Log("too many triangles to look for glow: %u", g.triangles); g.set->state = 2; continue; }
         if (!jobs.empty() && bytes + count * kPieceSize > (4u << 20)) break;
@@ -1432,7 +1434,7 @@ static bool TraceVolume(Slot& s, VolumeParams v, D3D12_CPU_DESCRIPTOR_HANDLE cpu
 
 static void TraceRays(Slot& s, FrameParams p, const std::vector<Lamp>& lamps, const VolumeParams* volume, const std::vector<Spot>& placed)
 {
-    const bool rays = g_rays && !((uint32_t)p.sunColor[3] & 4194304); if (!UseShaders(rays)) return; // the switch: mode Voxel
+    const bool rays = g_rays && !((uint32_t)p.sunColor[3] & 4194304); if (!UseShaders(rays)) return; g_cubes = !rays; if (rays && g_tlasOld) { g_moved = true; return; } // the switch: mode Voxel. Back from it, one picture passes without new light
     if (!rays) { if (p.trace > 2) p.trace = 2; p.glassPlace = nullptr; }
     bool light = p.trace >= 2 && p.surface, slow = p.trace == 3;
     const bool cubes = !rays && voxels::Prepare(s, g_placesOld); if (cubes) g_placesOld = false;

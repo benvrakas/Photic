@@ -30,7 +30,7 @@ $list = @(
   'AirShadow g_airShadow airshadow.h air.hlsl',
   'FindGlow g_findGlow findglow.h findglow.hlsl'
 )
-$voxels = @('VoxelEmpty', 'VoxelStore', 'VoxelNew', 'VoxelReady', 'VoxelFill') # these make the voxels and only exist without rays
+$voxels = @('VoxelEmpty', 'VoxelStore', 'VoxelNew', 'VoxelReady', 'VoxelFill', 'VoxelWide') # these make the voxels and only exist without rays
 $running = @(); $bad = 0
 function Wait-One { param($all) while (-not ($all | Where-Object { $_.HasExited })) { Start-Sleep -Milliseconds 50 }; $done = @($all | Where-Object { $_.HasExited }); foreach ($p in $done) { $p.WaitForExit(); if ($p.ExitCode -ne 0) { $script:bad++ } }; @($all | Where-Object { -not $done.Contains($_) }) }
 $second = @($list | Where-Object { $_ -notmatch '^(Reference|Paths|Glass\w*) ' })

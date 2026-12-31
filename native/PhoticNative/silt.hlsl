@@ -26,6 +26,12 @@ Seen1 Look(float3 p, float3 dir, float far)
     RayDesc r; r.Origin = p; r.Direction = dir; r.TMin = 0; r.TMax = far; RayQuery<RAY_FLAG_CULL_NON_OPAQUE> q; q.TraceRayInline(Scene, RAY_FLAG_NONE, kSolid, r); q.Proceed();
     if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return s;
     Instance i = Instances[q.CommittedInstanceID()]; s.dist = q.CommittedRayT(); s.front = q.CommittedTriangleFrontFace(); s.indoors = i.indoors != 0; s.still = i.still != 0; s.ground = (Materials[MaterialOf[i.firstMaterial + q.CommittedGeometryIndex()]].ground & 3) != 0;
+#else
+    if (!(far > 0.001)) return s; VoxelRay r; r.from = p; r.dir = dir; r.at = 0; r.far = far; r.level = 0; VoxelSeen v; bool holes;
+    [loop] for (uint k = 0; k < 24 && VoxelNext(r, v, holes); k++) if (!holes && Places[v.thing].instance != ~0u)
+    {
+        Geometry g; float2 uv; uint n, part; Material m = VoxelLook(v, p + dir * v.dist, g, uv, n, part); s.dist = v.dist; s.front = VoxelFront(v, g, dir); s.indoors = Instances[n].indoors != 0; s.still = Instances[n].still != 0; s.ground = (m.ground & 3) != 0; return s;
+    }
 #endif
     return s;
 }
@@ -156,7 +162,7 @@ int3 FarWrap(int3 c) { return (c % kFar + kFar) % kFar; }
 // The colour of a cloud is mixed from what was here, what flows and spreads in from the six cells around, and what was just lifted from the ground, each by its amount. One cell in eight per frame, never two neighbours at once.
 void MixTint(int3 c, uint3 id, bool known, float here, float roof, float3 flow)
 {
-    uint3 r = RaisedAt(c); float come = Raised[r] / (65536.0 * 125); Raised[r] = 0; float4 ground = vSediment.w == 0 ? 0 : SiltGround.SampleLevel(Linear, ((c + 0.5) * kFarCell - vSediment.xyz) / 64, 0); float3 sum = (ground.w > 0.05 ? ground.rgb / ground.w : kSand) * come;
+    uint3 r = RaisedAt(c); float come = Raised[r] / (65536.0 * 125); Raised[r] = 0; float4 ground = vSediment.w == 0 ? 0 : SiltGround.SampleLevel(Linear, ((c + 0.5) * kFarCell - vSediment.xyz) / 64, 0); if (ground.w <= 0.05) come = 0; /* thrown in high above the ground: takes the colour that flows in from below */ float3 sum = ground.rgb / max(ground.w, 0.05) * come;
     float dt = vSiltStep.x * 8, spread = (vSiltMore.z * lerp(0.08, 0.8, roof) + 0.12 * min(length(flow), 5)) / (kFarCell * kFarCell);
     for (uint n = 0; n < 6; n++)
     {

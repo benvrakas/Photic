@@ -10,10 +10,11 @@ namespace Photic
         /// The light comes from voxels (Lighting Mode "Voxel"): no ray is traced, and the game's lamps stay on.
         public static bool NoRays => Settings.ModeHere == 2;
         private static readonly int Amount = Shader.PropertyToID("_UweCausticsAmount"), Mask = Shader.PropertyToID("_SunMask");
+        public static RenderTexture Proof, ProofParts; // for "voxel-effects:deep"
         private static Material _material; private static CommandBuffer _before, _draw, _keep; private static Camera _camera; private static Light _sun; private static RenderTexture _mask;
 
         /// Once per frame, before the camera draws. on: our net was worked out this frame.
-        internal static void Tick(Camera cam, Light sun, bool on, RenderTexture net, Vector4 at, Vector4 far, float level)
+        internal static void Tick(Camera cam, Light sun, bool on, RenderTexture net, Vector4 at, Vector4 far, Vector4 deep, float level)
         {
             var gi = Illumination.Main; on &= NoRays && gi != null && !gi.AllLight && cam != null && sun != null && sun.isActiveAndEnabled && net != null && at.z > 0; if (!on) { Stop(); return; }
             if (_material == null) { _material = new Material(Plugin.Shader<Shader>("SunNet.shader")) { hideFlags = HideFlags.HideAndDontSave }; _before = new CommandBuffer { name = "Photic sun, without the game's net" }; _draw = new CommandBuffer { name = "Photic net of sunlight" }; _keep = new CommandBuffer { name = "Photic sun, its shadows" }; }
@@ -25,8 +26,9 @@ namespace Photic
             }
             // A lamp without shadows makes no mask, so it starts out as light everywhere.
             Vector4 theirs = Shader.GetGlobalVector(Amount); _before.Clear(); _before.SetGlobalVector(Amount, Vector4.zero); var was = RenderTexture.active; UnityEngine.Graphics.SetRenderTarget(_mask); GL.Clear(false, true, Color.white); RenderTexture.active = was;
-            _material.SetVector("_NetAt", at); _material.SetVector("_NetFar", far); _material.SetTexture("_Net", net); _material.SetTexture(Mask, _mask); _level = level;
+            _material.SetVector("_NetAt", at); _material.SetVector("_NetFar", far); _material.SetVector("_NetDeep", deep); _material.SetTexture("_Net", net); _material.SetTexture(Mask, _mask); _level = level;
             _draw.Clear(); _draw.SetGlobalVector(Amount, theirs); /* see-through things keep the game's */ _draw.SetRenderTarget(BuiltinRenderTextureType.CameraTarget); _draw.DrawProcedural(Matrix4x4.identity, _material, 0, MeshTopology.Triangles, 3);
+            if (Proof != null) { _draw.SetRenderTarget(Proof); _draw.ClearRenderTarget(false, true, Color.clear); _draw.DrawProcedural(Matrix4x4.identity, _material, 0, MeshTopology.Triangles, 3); _draw.SetRenderTarget(ProofParts); _draw.ClearRenderTarget(false, true, Color.clear); _draw.DrawProcedural(Matrix4x4.identity, _material, 2, MeshTopology.Triangles, 3); }
         }
         // The camera moves after the sea has been worked out.
         private static float _level;

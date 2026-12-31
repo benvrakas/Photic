@@ -172,7 +172,8 @@ namespace Photic
             FinishReading();
             LastCost = _cost; _cost = default; DropHidden();
             bool loading = WaitScreen.IsWaiting;
-            if (_settings != Settings.Version) { _settings = Settings.Version; _materials.ApplyNearby(); _compare = true; }
+            if (_settings != Settings.Version) { _settings = Settings.Version; _materials.ApplyNearby(); _materials.ApplyShine(); _compare = true; }
+            _materials.Repaint();
             if (!ReferenceEquals(_aboard, Glass.Aboard)) { _aboard = Glass.Aboard; _compare = true; }
             if (GlowStrengths.Changed()) _materials.ApplyStrengths();
             if (LightChange.Watching) { int n = _near.Count / 3 + 1; for (int k = 0; k < n && _near.Count > 0; k++) { var i = _near[_glowAt++ % _near.Count]; if (i.Glows) ReadState(i); } }

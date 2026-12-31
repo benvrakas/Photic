@@ -33,6 +33,7 @@ Shader "Hidden/Photic/Glass"
     // Small waves for still water indoors: a few that run in different directions, fading out with distance before they get too fine to draw.
     float3 Waves(float3 p, float far)
     {
+        [branch] if (_PoolSet.z > 0) { float2 s2 = StillSlope(p.xz, far); if (_PoolSet.w > 0) s2 += WakeSlope(p.xz); return normalize(float3(-s2.x, 1, -s2.y)); }
         float2 s = 0; float2 dirs[5] = { float2(0.8, 0.6), float2(-0.38, 0.92), float2(0.97, -0.26), float2(-0.7, -0.71), float2(0.1, 0.99) }; float k[5] = { 2.1, 3.7, 6.3, 11.0, 19.0 };
         for (int i = 0; i < 5; i++) s += dirs[i] * cos(dot(p.xz, dirs[i]) * k[i] + _Time.y * sqrt(9.81 * k[i]) * 0.6 + i * 1.7) * 0.011 * saturate(1.5 - far * k[i] * 0.006);
         return normalize(float3(-s.x, 1, -s.y));
@@ -85,6 +86,7 @@ Shader "Hidden/Photic/Glass"
         return slope;
     }
     Texture2D _SkyMap;
+    float4 _GlowZone; // y: metres of clear water before our fog starts
     // past: what the ray met above the water, a = 1 when it met something there. The way back to the eye comes on top later.
     // thrown: what the ray met after the surface threw it back, a = the share that is open water.
     float3 FromBelow(float3 at, float3 d, float s, float4 past, float4 thrown)
@@ -98,7 +100,7 @@ Shader "Hidden/Photic/Glass"
         // so it is taken from the nearest place there; that also makes this meet the picture without a seam.
         float2 lens = float2(unity_CameraProjection._m00, unity_CameraProjection._m11); float3 v = mul((float3x3)UNITY_MATRIX_V, d); float2 q = v.xy * lens / max(-v.z, 0.15); q = clamp(q, -0.96, 0.96);
         float3 near = normalize(mul(float3(q / lens, -1), (float3x3)UNITY_MATRIX_V)); if (near.y < 0.03) near = normalize(float3(near.x, 0.03, near.z)); near *= min(max(_SeaMore.x - _WorldSpaceCameraPos.y, 0.3) / near.y, 150);
-        float3 l1, t1, l2, t2, l, t; At(near * 0.5, l1, t1); At(near * 0.98, l2, t2); At(normalize(float3(near.x, min(near.y, 0.02), near.z)) * 200, l, t); float3 took = t1 - t2; float3 mirrored = reflect(d, -n); l = lerp(l, min(max(l2 - l1, 0) / max(took, 1e-3), 4), saturate(took * 25) * lerp(0.35, 1, saturate(-mirrored.y * 2.5))); return lerp(lerp(sky, past.rgb, past.a) * _GlassSky, thrown.rgb + thrown.a * l * 0.8, kept);
+        float3 l1, t1, l2, t2, l, t, lamps; Even(near * clamp(_GlowZone.y / length(near), 0.5, 0.98), l1, t1, lamps); Even(near * 0.98, l2, t2, lamps); Even(normalize(float3(near.x, min(near.y, 0.02), near.z)) * 200, l, t, lamps); float3 took = t1 - t2; float3 mirrored = reflect(d, -n); l = lerp(l, min(max(l2 - l1, 0) / max(took, 1e-3), 4), saturate(took * 25) * lerp(0.35, 1, saturate(-mirrored.y * 2.5))); return lerp(lerp(sky, past.rgb, past.a) * _GlassSky, thrown.rgb + thrown.a * l * 0.8, kept);
     }
     float4x4 _GlassTo, _GlassFrom; float4 _GlassShape;      // from the world to the tank and back; half its size, or radius, 0, length of the straight part; w = 1 for a box, 2 for an upright round or long tank; 3 = the glass of a vehicle, seen from inside, x = 1: with its hull and arms in _GlassOwn
     // Metres to where a way that starts inside the tank or on its wall leaves it, and the wall's normal there, outwards.
@@ -330,7 +332,7 @@ Shader "Hidden/Photic/Glass"
             // Before the pane when the eye is in the water too, else behind it. The mirror image, which stood for that light before, is dark in a cabin: from the seat nothing could be seen on the glass.
             float3 DirtLight(float3 world, float3 view, float far, float3 without)
             {
-                [branch] if (_GlassFogged <= 0 || world.y > _GlassSides.w) return without; bool before = _GlassFog > 0; float from = before ? max(far - 2, far * 0.3) : far + 0.3, to = before ? far : far + 2.3; float3 l1, t1, l2, t2; At(view * from, l1, t1); At(view * to, l2, t2);
+                [branch] if (_GlassFogged <= 0 || world.y > _GlassSides.w) return without; bool before = _GlassFog > 0; float from = before ? max(far - 2, far * 0.3) : far + 0.3, to = before ? far : far + 2.3; float3 l1, t1, l2, t2, lamps; Even(view * from, l1, t1, lamps); Even(view * to, l2, t2, lamps); // TRIAL(T-123): without the beams of lamps, decided by "air-inside:mirror". They shine away from the glass, and clear water shows them without losing light, so light over loss came out many times too bright: smudges blazed in front of the Prawn Suit's own lamps
                 float3 took = max(t1 - t2, 0), lit = min(max(l2 - l1, 0) / max(took, 1e-3), 8); return lerp(without, lerp(lit, dot(lit, float3(0.2126, 0.7152, 0.0722)), 0.7) * 1.5, saturate(max(took.r, max(took.g, took.b)) * 25));
             }
             float _GlassStays; // 0 = the glass of another vehicle, whose movement nobody knows here
@@ -391,8 +393,6 @@ Shader "Hidden/Photic/Glass"
             Texture2D _GlassBehind, _GlassTint, _GlassVeil; // the picture so far with all see-through things; what those make of white and of black
             Texture2D _GlassFound; float _GlassId; // what pass 0 found in the picture already: where, + 2 * the number of the pane
             float _GlassFogged; // 1 = our water fog is there to be looked up
-            float _GlassSecond; // above 0: this pane is seen through another one. It is bent by the picture alone, because rays only know the nearest pane, and it fades in with this (Glass.cs, Through)
-            Texture2D _GlassFar; bool Bends2(float2 at) { float w, h; _GlassFar.GetDimensions(w, h); return _GlassFar.Load(int3(min(at * float2(w, h), float2(w, h) - 1), 0)).a > 0; } // where such panes are: rays go through them as if there were none
             // The place in the picture of a point whose distance is known from the traced ray. z = how surely it is seen there.
             float3 There(float3 p, float slack)
             {
@@ -431,7 +431,7 @@ Shader "Hidden/Photic/Glass"
             }
             float3 Picture(float2 at) { return _GlassBehind.SampleLevel(linearClampSampler, at, 0).rgb; }
             // The same for a look from the water into a room. The picture's fog runs on through the room as if it were full of water; it ends at the pane, as for rays. The game marks what is indoors in the last two bits of the normal picture.
-            sampler2D _CameraGBufferTexture2; Texture2D _Glow; float4 _GlowZone;
+            sampler2D _CameraGBufferTexture2; Texture2D _Glow; 
             // What glows there by itself, and how much of it the fog gives back for the game's clear zone, as in VolumeFog.shader.
             float3 Glows(float2 at, float3 way, out float3 back)
             {
@@ -478,7 +478,6 @@ Shader "Hidden/Photic/Glass"
                         float2 dim = Dimmed(own, p + d * min(ray.a, 60), p, n, true, i.screen.z); float3 veil = _GlassVeil.SampleLevel(linearClampSampler, dim, 0).rgb; other = other * (face < 0 ? 1 : _GlassPlain) * saturate(_GlassTint.SampleLevel(linearClampSampler, dim, 0).rgb - veil) + veil;
                     }
                     else if (tank) { if (at.z > 0) other = Picture(at.xy); else if (!gone) { float4 beside = Aside(at.xy, -1.1 * Eye(at.xy), i.world, n); other = beside.a > 0 ? beside.rgb : Picture(at.xy); } } // the edge of what is there, rather than the view that is not bent
-                    else if (_GlassSecond > 0) { }
                     else if (at.z < 1 || hid || full || a || Shown(1))
                     {
                         // Hidden by the frame, behind something, or off the picture: the traced ray. It knows how far the thing is, and it may be in the picture there after all, sharper.
@@ -492,7 +491,7 @@ Shader "Hidden/Photic/Glass"
                         float3 there = There(p + d * (open ? 60 : r.a), 0.03); if (top) there.z = all(there.xy > 0 && there.xy < 1) && Eye(there.xy) > max(dot(p + d * up - _WorldSpaceCameraPos, -UNITY_MATRIX_V[2].xyz), 0) * 0.97 ? Rim(there.xy) : 0; if (open) there.z = Eye(there.xy) > 20 ? Rim(there.xy) : 0;
                         // Rays for everything: then the picture only gives what they don't know, such as schools of fish and grass. That is whatever stands clearly in front of what the ray met.
                         // The same for what the rays have in another place than the picture, because it sways, and for what they had not seen yet.
-                        if (full && !((sways || lost || Bends2(at.xy)) && !hid && !Shown(4))) { float met = open ? 300 : r.a; at.z = at.w > 0 && !hid && !Shown(4) ? at.z * saturate((met * 0.99 - 0.04 - metres) / (0.01 * met + 0.04)) : 0; } // tight, because grass, which rays do not know, stands close in front of the ground
+                        if (full && !((sways || lost) && !hid && !Shown(4))) { float met = open ? 300 : r.a; at.z = at.w > 0 && !hid && !Shown(4) ? at.z * saturate((met * 0.99 - 0.04 - metres) / (0.01 * met + 0.04)) : 0; } // tight, because grass, which rays do not know, stands close in front of the ground
                         other = r.rgb; if (_GlassFogged > 0 && (!dry || _GlassSides.x > 1.5)) {
                             float3 l, t, q = p + d * (dry ? 0 : (top ? min(r.a, 5000) : open ? 5000 : min(r.a, 300))); if (b && _WorldSpaceCameraPos.y > _GlassSides.w - 0.3) q.y = min(q.y, _GlassSides.w - 0.2 * length(q.xz - _WorldSpaceCameraPos.xz)); // the eye is above the sea, where the fog only knows ways that go down into it
                             At(q - _WorldSpaceCameraPos, l, t); other = max(other * t + l + (dry ? 0 : BeamsTo(q, i.at.xy)), 0);
@@ -512,7 +511,7 @@ Shader "Hidden/Photic/Glass"
                 // A pane that mirrors hides what is behind it, but not the water and the silt in front of it. The mirror image comes without that part, so it was missing here: a black ring around the glass, in front of a cloud of silt.
                 else if (a && kept < 1 && _GlassFogged > 0) { float3 l, t; At(i.world - _WorldSpaceCameraPos, l, t); seen += l * (1 - kept); }
                 // Not where the pane lies on its own frame: closer than the rays begin behind it (5 mm looking in, 3 cm looking out). So close nothing moves visibly.
-                float least = a ? 0.005 : 0.03, glass = smoothstep(least, least * 2, (Eye(own) / i.screen.z - 1) * far * nv); return float4(lerp(straight, seen, glass), _GlassSecond > 0 ? saturate(_GlassSecond * 4) : 1);
+                float least = a ? 0.005 : 0.03, glass = smoothstep(least, least * 2, (Eye(own) / i.screen.z - 1) * far * nv); return float4(lerp(straight, seen, glass), 1);
             }
             ENDCG
         }

@@ -81,7 +81,7 @@ namespace Photic
                 }
                 c.SetComputeIntParams(_shader, "_FrothWindow", froth.x, froth.y, frothWas.x, frothWas.y); c.SetComputeVectorParam(_shader, "_Set", new Vector4(FrothMetre, steps * Dt, n, steps * n)); c.SetComputeVectorParam(_shader, "_Hull", new Vector4(Settings.HullFoam, Time.frameCount & 1, 0, 0)); c.SetComputeTextureParam(_shader, 1, "_FoamLace", FoamPattern.Texture);
                 c.SetComputeTextureParam(_shader, 1, "_FoamIn", _froth[_frothAt]); _frothAt = 1 - _frothAt; c.SetComputeTextureParam(_shader, 1, "_FoamOut", _froth[_frothAt]);
-                c.SetComputeTextureParam(_shader, 1, "_CapsNear", _capsAt.z > 0 ? _caps[0] : (Texture)Texture2D.blackTexture); c.SetComputeVectorParam(_shader, "_CapsAt", _capsAt); c.SetComputeTextureParam(_shader, 1, "_SeaShift", shift); c.SetComputeTextureParam(_shader, 1, "_Shore", Shore.Map); c.SetComputeVectorParam(_shader, "_ShoreAt", new Vector4(Shore.Place.x, Shore.Place.y, tall, 0)); c.SetComputeTextureParam(_shader, 1, "_Walls", Waterline.Map); c.SetComputeVectorParam(_shader, "_WallsAt", Waterline.Place);
+                c.SetComputeTextureParam(_shader, 1, "_CapsNear", _capsAt.z > 0 ? _caps[0] : (Texture)Texture2D.blackTexture); c.SetComputeVectorParam(_shader, "_CapsAt", _capsAt); c.SetComputeTextureParam(_shader, 1, "_SeaShift", shift); c.SetComputeTextureParam(_shader, 1, "_Shore", Shore.Map); c.SetComputeVectorParam(_shader, "_ShoreAt", new Vector4(Shore.Place.x, Shore.Place.y, tall, 0)); c.SetComputeTextureParam(_shader, 1, "_Walls", Waterline.Map); c.SetComputeVectorParam(_shader, "_WallsAt", Waterline.Place); c.SetComputeVectorArrayParam(_shader, "_Floats", _floats); c.SetComputeTextureParam(_shader, 1, "_Calm", Calm.Map); c.SetComputeVectorParam(_shader, "_CalmAt", Calm.Place);
                 c.SetComputeTextureParam(_shader, 1, "_Around", _wake[_at]); c.SetComputeVectorParam(_shader, "_AroundAt", new Vector4(1 / (N * Metre), 0, 0, 0)); c.DispatchCompute(_shader, 1, M / 8, M / 8, 1);
                 _middle = middle; _frothMiddle = froth; _known = true; Far(c, eye, n, (steps - 1) * n);
             }
@@ -130,18 +130,58 @@ namespace Photic
             c.SetComputeTextureParam(shader, kernel, "_Froth", Working ? _froth[_frothAt] : (Texture)Texture2D.blackTexture); c.SetComputeTextureParam(shader, kernel, "_FoamLace", FoamPattern.Texture);
         }
 
+        // Water that was thrown up falls back in lumps for about a second, all over a round patch, and beats the surface white.
+        private class Shower { public Vector3 At; public Vector2 Go; public float Wide, Begin; public readonly object[] Lumps = { new object(), new object(), new object(), new object(), new object(), new object(), new object() }; }
+        private static readonly List<Shower> _rain = new List<Shower>();
+        internal static void Rain(Vector3 at, float wide, Vector2 go) { _rain.RemoveAll(r => Time.time - r.Begin > 1.4f); _rain.Add(new Shower { At = at, Wide = wide, Go = go, Begin = Time.time }); }
+        private static void Rains()
+        {
+            foreach (var r in _rain)
+            {
+                float age = Time.time - r.Begin; if (age < 0.2f || age > 1.4f) continue; float lump = 0.22f * r.Wide;
+                for (int k = 0; k < r.Lumps.Length; k++)
+                {
+                    float way = k * 2.4f, off = r.Wide * Mathf.Sqrt((k + 0.5f) / r.Lumps.Length) * (0.5f + 0.4f * age); var at = r.At + new Vector3(Mathf.Cos(way) * off + r.Go.x * 0.6f, lump * Mathf.Cos(age * 15 + k * 1.7f), Mathf.Sin(way) * off + r.Go.y * 0.6f);
+                    Add(r.Lumps[k], at, at, lump, r.At.y);
+                }
+            }
+        }
+
         // What moves through the water nearby, now and at the step before.
+        // The lifepod and vehicle bays float in one place, too slow for the white water of hulls: they get the foam that washes along walls (Waterline), as circles.
+        private class Round { public Rigidbody Body; public WorldForces Forces; public Vector3 Middle; public float Wide, Half; public Constructor Bay; public bool Open; }
+        private static readonly Dictionary<WorldForces, Round> _rounds = new Dictionary<WorldForces, Round>(); private static readonly List<Round> _floating = new List<Round>(); private static readonly Vector4[] _floats = new Vector4[4];
+        /// What floats in one place near by: middle, radius, how much it is in the water; for tests.
+        public static IEnumerable<Vector4> Floating => _floats;
+        private static void Lies(WorldForces f)
+        {
+            if (!_rounds.TryGetValue(f, out var r) || r?.Bay != null && r.Open != r.Bay.deployed) // a vehicle bay is almost twice as wide when it is unfolded
+            {
+                r = null; var bay = f.GetComponent<Constructor>(); if ((bay != null || f.GetComponent<EscapePod>() != null) && Box(f.useRigidbody, out var lo, out var hi)) { var half = (hi - lo) / 2; float scale = Mathf.Abs(f.useRigidbody.transform.lossyScale.x); r = new Round { Body = f.useRigidbody, Forces = f, Middle = (hi + lo) / 2, Wide = (half.x + half.z) / 2 * scale, Half = half.y * scale, Bay = bay, Open = bay != null && bay.deployed }; }
+                _rounds[f] = r;
+            }
+            if (r != null && _floating.Count < _floats.Length) _floating.Add(r);
+        }
+        private static void Float(float level)
+        {
+            for (int i = 0; i < _floats.Length; i++)
+            {
+                _floats[i] = Vector4.zero; if (i >= _floating.Count || _floating[i].Body == null || !_floating[i].Body.gameObject.activeInHierarchy) continue; var r = _floating[i]; var p = r.Body.transform.TransformPoint(r.Middle); float water = Afloat.Follows(r.Forces, out float own) && own != 0 ? own : level;
+                _floats[i] = new Vector4(p.x, p.z, r.Wide, Mathf.Clamp01((water - p.y + r.Half) * 3) * Mathf.Clamp01((p.y + r.Half - water) * 3));
+            }
+        }
         private static void Look(Vector3 eye, float level)
         {
             if (Time.unscaledTime - _looked > 0.25f || Time.unscaledTime < _looked)
             {
-                _looked = Time.unscaledTime; _near.Clear(); if (_bodies.Count > 400) _bodies.Clear();
-                foreach (var f in All(WorldForcesManager.Instance)) if (f != null && f.useRigidbody != null && !f.useRigidbody.isKinematic && f.gameObject.activeInHierarchy)
-                { var p = f.transform.position; float reach = f.useRigidbody.mass > 3000 ? 240 : 55; if (Mathf.Abs(p.y - level) < 25 && new Vector2(p.x - eye.x, p.z - eye.z).sqrMagnitude < reach * reach) _near.Add(f); }
+                _looked = Time.unscaledTime; _near.Clear(); _floating.Clear(); if (_bodies.Count > 400) _bodies.Clear(); if (_rounds.Count > 400) _rounds.Clear();
+                foreach (var f in All(WorldForcesManager.Instance)) if (f != null && f.useRigidbody != null && f.gameObject.activeInHierarchy)
+                { var p = f.transform.position; if (Mathf.Abs(p.y - level) < 10 && new Vector2(p.x - eye.x, p.z - eye.z).sqrMagnitude < 55 * 55) Lies(f); if (f.useRigidbody.isKinematic) continue; float reach = f.useRigidbody.mass > 3000 ? 240 : 55; if (Mathf.Abs(p.y - level) < 25 && new Vector2(p.x - eye.x, p.z - eye.z).sqrMagnitude < reach * reach) _near.Add(f); }
                 _near.Sort((a, b) => Rank(b, eye).CompareTo(Rank(a, eye)));
             }
-            _now.Clear(); _is.Clear();
+            _now.Clear(); _is.Clear(); Float(level);
             foreach (var x in Extra) Add(x.Who, x.A, x.B, x.Wide, level);
+            Rains();
             var pl = Player.main; if (pl != null && pl.GetVehicle() == null && pl.GetCurrentSub() == null && pl.playerController != null) { var p = pl.transform.position; Add(pl, p + Vector3.down * 0.2f, p + Vector3.down * 0.7f, 0.42f, level + Sea.Here); }
             foreach (var f in _near)
             {
@@ -169,7 +209,7 @@ namespace Photic
             float wide = (half.x + half.y + half.z - half[longest]) / 2, reach = Mathf.Max(0, half[longest] - wide); var way = Vector3.zero; way[longest] = reach; return new Body { A = mid - way, B = mid + way, Wide = wide * Mathf.Abs(scale.x) };
         }
         /// The box around all shapes a thing collides with, in its own space.
-        internal static bool Box(Rigidbody body, out Vector3 lo, out Vector3 hi)
+        public static bool Box(Rigidbody body, out Vector3 lo, out Vector3 hi)
         {
             bool any = false; lo = hi = Vector3.zero; var root = body.transform;
             foreach (var c in body.GetComponentsInChildren<Collider>())

@@ -13,14 +13,13 @@ Shader "Hidden/Photic/Heavens"
             #pragma fragment Frag
             #include "UnityCG.cginc"
             #include "Heavens.hlsl"
+            #include "Bolt.hlsl"
             Texture2D _CloudPicture, _SkyMap; float4 _CloudX, _CloudY, _CloudZ; // the camera they were made for: from the world to the picture. z.w = 1 when there is one
             float4 _StarLook, _StarPole, _SunLook;                              // brightness, band of the galaxy, twinkling, time; what they turn around, by how much; light of the sun's face, its colour near the horizon
 
             struct V { float4 at : SV_Position; float3 d : TEXCOORD0; };
             V Vert(float4 p : POSITION) { V o; o.at = UnityObjectToClipPos(p); o.d = mul((float3x3)unity_ObjectToWorld, p.xyz); return o; }
 
-            uint3 Mix(uint3 v) { v = v * 1664525u + 1013904223u; v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y; v ^= v >> 16; v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y; return v; }
-            float3 Chance(int3 c) { return Mix(uint3(c + 4096)) * (1 / 4294967296.0); }
             float3 Turned(float3 d) { float3 k = _StarPole.xyz; float s, c; sincos(_StarPole.w, s, c); return d * c + cross(k, d) * s + k * dot(k, d) * (1 - c); }
             float3 StarColor(float t) { return t < 0.5 ? lerp(float3(1, 0.62, 0.38), float3(1, 0.93, 0.84), t * 2) : lerp(float3(1, 0.96, 0.92), float3(0.62, 0.75, 1), t * 2 - 1); }
             // Stars sit in the cells of a grid on a cube. Never smaller than a pixel, but dimmer instead, or they would flicker.
@@ -44,21 +43,6 @@ Shader "Hidden/Photic/Heavens"
                 return s;
             }
 
-            // Lightning: a line from the clouds to the sea that jumps aside more and more finely, with two branches.
-            float4 _Bolt, _BoltAt;                                              // the way there from above, a number for its shape, brightness; kilometres away, kilometres up to the clouds
-            float Aside(float y, float seed) { float sum = 0, a = 0.16, f = 2.2; [unroll] for (int i = 0; i < 6; i++) { float t = y * f + seed * (i + 1.7), k = floor(t); sum += a * (lerp(Chance(int3(k, i, 5)).x, Chance(int3(k + 1, i, 5)).x, t - k) - 0.5); a *= 0.52; f *= 2.3; } return sum; }
-            float3 BoltAt(float3 d, float pixel)
-            {
-                float f = dot(d.xz, _Bolt.xy); if (_Bolt.w <= 0 || f < 0.3) return 0; float y = d.y / f * _BoltAt.x, x = dot(d.xz, float2(-_Bolt.y, _Bolt.x)) / f * _BoltAt.x, top = _BoltAt.y; if (y < 0 || abs(x) > 1.5) return 0;
-                float wide = max(0.0035, pixel * _BoltAt.x * 0.8), bright = 0, thin = 0.0035 / wide;
-                [unroll] for (int i = 0; i < 3; i++)
-                {
-                    float from = i == 0 ? top * 1.2 : top * (0.75 - 0.3 * i + 0.2 * frac(_Bolt.z * (i + 0.37))), end = i == 0 ? 0 : from * 0.35; if (y > from || y < end) continue;
-                    float at = Aside(y, _Bolt.z) + (i == 0 ? 0 : (i == 1 ? 1 : -1) * (from - y) * 0.55 + Aside(y, _Bolt.z + 31 * i) - Aside(from, _Bolt.z + 31 * i)), away = abs(x - at) / wide, power = i == 0 ? 1 : 0.35 * (y - end) / (from - end);
-                    bright += power * (22 * thin * exp(-away * away) + 0.35 * exp(-abs(x - at) * 22));
-                }
-                return float3(0.8, 0.86, 1) * (bright * _Bolt.w * (1 - smoothstep(top * 0.93, top * 1.08, y)));
-            }
             float4 Frag(V i) : SV_Target
             {
                 float3 d = normalize(i.d); float pixel = max(length(ddx(d)), length(ddy(d))), cover, e = asin(clamp(d.y, -1, 1)) - SkyEdge(); float3 c = SkyAt(d), n, left = LightLeft(_SkyAir.w, d.y);

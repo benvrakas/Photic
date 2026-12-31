@@ -14,11 +14,11 @@ namespace Photic
         public View Show { get => _show; set { _show = value; Adjust(); } }
         public int Bounces = 4;            // longest light path with path tracing
         private bool _voxels; // nothing is traced
-        private const float Indoors = 0.15f; // how much of the game's flat light stays in bases with Voxel
+        public static bool VoxelsBefore; private const float Indoors = 0.15f; // TRIAL(T-131): the game's even light instead of what the rays through the voxels find of water and sky
         private void Adjust()
         {
             bool off = _show == View.Off; Replaced.Set(!off); GlowLevels.Set(!off && Settings.GlowOn.On);
-            Ambient.Set(off ? 1 : _voxels ? Indoors : 0, off ? 1 : _voxels ? Settings.OpenWater : 0, off || _voxels ? 1 : 0);
+            bool old = _voxels && VoxelsBefore; Ambient.Set(off ? 1 : old ? Indoors : 0, off ? 1 : old ? Settings.OpenWater : 0, off || _voxels ? 1 : 0);
         }
         public float GlowBoost = 25f;      // how strongly glowing textures light things. The game's own values only had to look right on screen.
         public int Rays = 1;               // per half-size pixel
@@ -136,7 +136,7 @@ namespace Photic
             if (!FollowSettings || _settings == Settings.Version) return;
             _settings = Settings.Version; Upscaler.Follow();
             if (Lighting != (Mode)Settings.ModeHere) Lighting = (Mode)Settings.ModeHere; GlowLevels.Set(_show != View.Off && Settings.GlowOn.On);
-            Bounces = Settings.Bounces.Int; Rays = Settings.Rays.Int; FullSize = Settings.RaySize.Int == 1; Brightest = Settings.Brightest; GlowBoost = Settings.GlowOn.On ? Settings.Glow * Settings.NormalGlow : 0;
+            Bounces = Settings.Bounces.Int; Rays = Settings.Rays.Int; FullSize = Settings.RaySize.Int == 2; _third = Settings.RaySize.Int == 0; Brightest = Settings.Brightest; GlowBoost = Settings.GlowOn.On ? Settings.Glow * Settings.NormalGlow : 0;
             Fog.On = Settings.FogOn.On; Fog.SeeThrough = Settings.SeeThrough.On;
             Fog.With = WaterFog.Lit.Lamps | WaterFog.Lit.Glow | (Settings.SunShadows.On ? WaterFog.Lit.Shadows : 0);
             Adjust();
@@ -147,7 +147,7 @@ namespace Photic
         /// For DLSS ray reconstruction: surface colour, shine colour, normal with roughness, distance of reflected things. Filled when HasGuides.
         internal readonly RenderTexture[] Guides = new RenderTexture[4]; public bool HasGuides { get; private set; } private readonly RenderTargetIdentifier[] _guideIds = new RenderTargetIdentifier[4];
         /// A ray for every pixel instead of one for every four.
-        public bool FullSize;
+        public bool FullSize; private bool _third; private const int ThirdFrom = 1080; // lines of the picture from which a third of them still shows every shape
         /// Ray reconstruction gets all of the grain, unsmoothed, but not the points far brighter than usual for their place: those are what the sparkle limit takes out elsewhere, and with them a base looked 18 % brighter (test "upscaled-base"). What is usual comes from this many frames.
         private const float RawMemory = 24;
         public RenderTexture Guide(int i) => Guides[i];
@@ -166,15 +166,15 @@ namespace Photic
             _drawnIn = Time.frameCount;
             _commands.Clear(); _rays.Clear(); _light.Clear(); _keep.Clear(); GlowPicture = null; var now = new View3D(cam);
             Heavens.Paint(cam, now.Eye, now.Corner, now.Right, now.Down, now.X, now.Y, now.Z); Relief.Tick(cam); AirFog.Tick(cam, now.Eye, now.Corner, now.Right, now.Down, now.X, now.Y, now.Z);
-            if (!isActiveAndEnabled || Show == View.Off || cam.actualRenderingPath != RenderingPath.DeferredShading) { _framesSeen = 0; Fog.Restart(); EffectLight.PutBack(); NearFog.PutBack(); Glass.Forget(); EyeShine.Off(); Wet.Off(); Replaced.Lamps(cam, false, null, true); return; }
+            if (!isActiveAndEnabled || Show == View.Off || cam.actualRenderingPath != RenderingPath.DeferredShading) { _framesSeen = 0; Fog.Restart(); EffectLight.PutBack(); NearFog.PutBack(); Glass.Forget(); EyeShine.Off(); Wet.Off(); Pools.Off(); Replaced.Lamps(cam, false, null, true); return; }
             if (cam != _camera) { Detach(); _camera = cam; cam.AddCommandBuffer(When, _commands); cam.AddCommandBuffer(CameraEvent.BeforeLighting, _keep); _framesSeen = 0; Reorder = true; }
-            Wet.Tick(cam, now.Eye, now.Corner, now.Right, now.Down);
+            Wet.Tick(cam, now.Eye, now.Corner, now.Right, now.Down); Pools.Tick(cam, now.Eye, now.Corner, now.Right, now.Down);
             // Rays from this frame's surfaces for this frame's picture. Without that, everything traced belongs to the last frame and is looked up through its camera.
             InFrame = NativeRays.InFrame && !Check; if (InFrame) NativeRays.Flush(); // the scene as it is now, before the rays
 
             int w = cam.pixelWidth, h = cam.pixelHeight;
             // Ray reconstruction wants a ray for every pixel, and its grain untouched. Otherwise one ray stands for four pixels unless the player asks for more.
-            bool raw = Upscaler.Rebuilds && Show == View.On && !_reference && !Check; int step = raw || FullSize ? 1 : 2; _commands.SetGlobalFloat("_PhoticStep", step); _commands.SetGlobalVector("_PhoticSize", new Vector4(w / step, h / step, w, h)); _commands.SetGlobalFloat("_PhoticMatte", Settings.Matte); _commands.SetGlobalFloat("_PhoticSparkle", _reference || Check ? 0 : (float)Settings.Sparkle); _commands.SetGlobalFloat("_PhoticRaw", raw ? 1 : 0); HasGuides = false;
+            bool raw = Upscaler.Rebuilds && Show == View.On && !_reference && !Check; int step = raw || FullSize ? 1 : _third && h >= ThirdFrom && !_reference && !Check ? 3 : 2; _commands.SetGlobalFloat("_PhoticStep", step); _commands.SetGlobalVector("_PhoticSize", new Vector4(w / step, h / step, w, h)); _commands.SetGlobalFloat("_PhoticMatte", Settings.Matte); _commands.SetGlobalFloat("_PhoticSparkle", _reference || Check ? 0 : (float)Settings.Sparkle); _commands.SetGlobalFloat("_PhoticRaw", raw ? 1 : 0); HasGuides = false;
             if (Light == null || Light.width != w / step || Light.height != h / step)
             {
                 Release();
@@ -276,6 +276,7 @@ namespace Photic
                 // Above water our own sky takes the place of those images. In a ship room, where the sea is switched off, it does not.
                 Texture dome = Heavens.Working && Heavens.Painter.DomeReady && Lamps.SunFade.w > -1000 ? Heavens.Painter.Dome : null;
                 if (dome != null) { f.SkyMap = Heavens.DomeAt; Color all = Heavens.Average; f.Air = new Vector4(Settings.Now(Settings.OpenWater, Lamps.Night), all.r * 0.03f, all.g * 0.07f, all.b * 0.09f); }
+                if (_voxels && VoxelsBefore) f.Sky.x = f.Sky.y = f.Air.x = 0; // TRIAL(T-131)
                 if ((From & Sources.Lamps) == 0) f.SunDir.w = 0;
                 if ((From & Sources.Sun) == 0) f.SunColor.x = f.SunColor.y = f.SunColor.z = 0;
                 f.PrevEye.w = _framesSeen > 0 && !Check ? 1 : 0;

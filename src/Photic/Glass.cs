@@ -11,7 +11,7 @@ namespace Photic
     /// The glass of bases, alien containments and fish tanks also bends the view where it has air on one side and water on the other. A pane that is above the waves has air on both sides, so nothing happens there.
     public static class Glass
     {
-        private class Pane { public Renderer On; public int[] Parts; public Material[] Skin; public float[] Plain; public int Seen; public Side Side; public Base Home; public WaterPark Park; public Matrix4x4 To; public Vector4 Shape, Now; public bool Inner; public float Gap; public Vector3 Axis; public Vehicle Craft; public SubRoot Ship; public Matrix4x4 Last, Was; public int LastAt = -9, How; public float Over, Gain, Bend, Far; public Vector4 Seed; public Vector3 EyeAt; public float Step; public int EyeWhen = -9, Id; }
+        private class Pane { public Renderer On; public int[] Parts; public Material[] Skin; public float[] Plain; public int Seen; public Side Side; public Base Home; public WaterPark Park; public Matrix4x4 To; public Vector4 Shape, Now; public bool Inner; public float Gap; public Vector3 Axis; public Vehicle Craft; public SubRoot Ship; public Matrix4x4 Last, Was; public int LastAt = -9, How; public float Over, Gain, Bend; public Vector4 Seed; public Vector3 EyeAt; public float Step; public int EyeWhen = -9, Id; }
         /// What a pane parts. Roof: the glass of a containment towards the outside of the base.
         public enum Side { None, Window, Tank, Roof, FishTank, Craft }
         /// Tests only: the vehicle the camera is in, without the player.
@@ -31,11 +31,15 @@ namespace Photic
         {
             if (m == null || m.renderQueue <= 2500) return 0;
             if (m.IsKeywordEnabled("MARMO_SIMPLE_GLASS")) return 1;
-            string shader = m.shader.name; if (shader == "FX/WBOIT-WaterPlane" || shader == "FX/WBOIT-WaterBase") return 2;
+            string shader = m.shader.name; if (shader == "FX/WBOIT-WaterPlane" || shader == "FX/WBOIT-WaterBase" || shader == Pools.Name) return 2;
             return shader == "MarmosetUBER" && m.name.IndexOf("glass", StringComparison.OrdinalIgnoreCase) >= 0 ? 1 : 0;
         }
         /// Asked by Ambient while the game dresses an object, so before we have looked round.
         public static bool IsPane(Renderer r) => Is(r);
+        /// For Pools.cs: every plane of water in pools and flooded rooms, and whether what they mirror is traced.
+        internal static void Waters(List<Renderer> to) { foreach (var p in _panes.Values) if (p.On != null && Array.Exists(p.Skin, s => s != null && _waters.ContainsValue(s))) to.Add(p.On); }
+        internal static bool IsWater(Material m) => Kind(m) == 2;
+        internal static bool Traced => _camera != null;
         internal static bool Is(Renderer r) { r.GetSharedMaterials(_look); foreach (var m in _look) if (Kind(m) == 1) return true; return false; }
 
         /// Called for every object, spread over many frames.
@@ -51,6 +55,20 @@ namespace Photic
             }
             _rideOn = t; _rideAt = t.position; _rideLook = t.rotation; _rideWhen = Time.frameCount; return same;
         }
+        /// For Wet.cs: panes whose outside is in the open. Home: the base they belong to; Craft: the vehicle; Out, w = 1: the way out, 2: a place on the inside, 0: not known.
+        internal struct Outer { public Renderer On; public int[] Parts; public Base Home; public Transform Craft; public Vector4 Out; }
+        internal static void Outside(List<Outer> to, Vector3 eye, float far)
+        {
+            to.Clear(); foreach (var p in _panes.Values)
+            {
+                if (p.Side != Side.Craft && (p.Side != Side.Window || p.Inner) || p.On == null || !p.On.enabled || !p.On.isVisible || p.On.bounds.SqrDistance(eye) > far * far) continue;
+                // A window faces from its inner to its outer pane; a dome or canopy bulges outwards.
+                Vector4 way = p.Axis; way.w = 1; if (p.Axis == Vector3.zero) { way = Vector4.zero; var f = p.On.GetComponent<MeshFilter>(); if (f != null && f.sharedMesh != null) { var b = f.sharedMesh.bounds; var s = Vector3.Scale(b.extents, p.On.transform.lossyScale); if (Mathf.Min(Mathf.Abs(s.x), Mathf.Abs(s.y), Mathf.Abs(s.z)) > 0.15f) { way = p.On.transform.TransformPoint(b.center); way.w = 2; } } }
+                to.Add(new Outer { Out = way, On = p.On, Parts = p.Parts, Home = p.Home, Craft = p.Craft != null ? p.Craft.transform : p.Ship != null ? p.Ship.transform : null });
+            }
+        }
+        /// How bright what lies on the glass is, for the picture's movement (Moves); null while nothing needs it.
+        internal static RenderTexture Shine => _movesIn != null ? _shine : null;
         internal static bool Has(int id) => _panes.ContainsKey(id);
         internal static void Look(Renderer r)
         {
@@ -187,20 +205,6 @@ namespace Photic
         private static readonly int Was = Shader.PropertyToID("_GlassWas");
         private static readonly List<Pane> _bends = new List<Pane>();
 
-        /// TRIAL(T-91): decided by the test "glass-through". How much a pane that is seen through one around the eye is bent, 0 to 1: base windows and vehicles near by, seen from the water. It fades in as one comes closer.
-        private static float Through(Pane p) => p.Over > 0 && p.Now.x == 2 && (p.Side == Side.Window || p.Side == Side.Craft) && p.Bend > 0 ? Mathf.SmoothStep(0, 1, (Settings.BendThroughFar - p.Far) / (Settings.BendThroughFar * 0.4f)) : 0;
-        private static readonly int Second = Shader.PropertyToID("_GlassSecond"), Behind2 = Shader.PropertyToID("_GlassBehind2"), Bent2 = Shader.PropertyToID("_GlassBent2");
-        // Draws the bent view of one pane. through: above 0 when another pane is before it.
-        private static void DrawBent(Pane p, float through, bool marked)
-        {
-            _bend.SetGlobalFloat(Second, through); _bend.SetGlobalFloat(Id_, through > 0 ? 0 : p.Id);
-            _bend.SetGlobalVector(Seed, p.Seed); _bend.SetGlobalMatrix(Was, p.Side == Side.Craft ? p.Was : Matrix4x4.identity); _bend.SetGlobalVector(Sides, p.Now); _bend.SetGlobalFloat(How, through > 0 ? 0 : Mathf.Clamp(p.How - 1, 0, 2)); _bend.SetGlobalFloat(Over, p.Over); _bend.SetGlobalFloat(Bend, through > 0 ? p.Bend * through : p.Bend); _bend.SetGlobalFloat(Gain, p.Gain); _bend.SetGlobalVector(Axis, new Vector4(p.Axis.x, p.Axis.y, p.Axis.z, p.Axis != Vector3.zero ? 1 : 0)); _bend.SetGlobalMatrix(To, p.To); _bend.SetGlobalMatrix(From, p.To.inverse);
-            _bend.SetGlobalVector(Shape, through > 0 ? new Vector4(marked ? 1 : 0, 0, 0, 3) : p.Shape); // the way through the picture goes past the hull and arms around the eye
-            for (int i = 0; i < p.Parts.Length; i++) if (p.Skin[i] == _glass) { _bend.SetGlobalFloat("_GlassPlain", p.Plain[i]); _bend.DrawRenderer(p.On, _glass, p.Parts[i], 2); }
-        }
-        // Which of the panes is the nearest.
-        private static void DrawNear(Pane p) { _bend.SetGlobalVector(Sides, p.Now); _bend.SetGlobalFloat(Over, p.Over); for (int i = 0; i < p.Parts.Length; i++) if (p.Skin[i] == _glass) _bend.DrawRenderer(p.On, _glass, p.Parts[i], 8); }
-
         internal static void Forget()
         {
             if (_camera != null) { _camera.RemoveCommandBuffer(CameraEvent.AfterLighting, _draw); _camera.RemoveCommandBuffer(CameraEvent.AfterLighting, _fill); _camera.RemoveCommandBuffer(CameraEvent.AfterForwardAlpha, _bend); _camera.RemoveCommandBuffer(CameraEvent.AfterForwardAlpha, _add); if (_move != null) _camera.RemoveCommandBuffer(CameraEvent.BeforeImageEffects, _move); }
@@ -249,7 +253,7 @@ namespace Photic
                 bool moves = p.Side == Side.Craft; if (moves) { var here = p.On.localToWorldMatrix; p.Was = !Illumination.InFrame && p.LastAt == Time.frameCount - 1 ? p.Last * here.inverse : Matrix4x4.identity; p.Last = here; p.LastAt = Time.frameCount; }
                 bool at = room != null && room == p.Home; bool aboard = moves && (p.Ship != null ? Inside == p.Ship || sub == p.Ship : ride != null && ride == p.Craft);
                 var how = moves ? aboard ? Settings.CraftOut : Settings.CraftIn : p.Side == Side.Window ? at ? Settings.BaseOut : Settings.BaseIn : Settings.TankBend; p.How = Settings.Bends(how) ? how.Int : 0; p.Bend = Settings.StrengthOf(how); if (p.How > 1 && far > Settings.BendFar) p.How = 1;
-                p.Gain = indoors ? Settings.MirrorIn : Settings.MirrorOut; p.Over = at || aboard ? 0 : 1; p.Far = far;
+                p.Gain = indoors ? Settings.MirrorIn : Settings.MirrorOut; p.Over = at || aboard ? 0 : 1;
                 if (p.Side != Side.None && p.How > 0 && (!moves || p.Craft == null || !p.Craft.docked && !p.Craft.precursorOutOfWater))
                 {
                     Fill(p); float air = flooded ? 1 : 0; bool home = room != null && room == p.Home, tank = p.Shape.w > 0;
@@ -286,18 +290,13 @@ namespace Photic
                 var a = fog.Aim_; _bend.SetGlobalTexture("_GlassPlace", _place); _bend.SetGlobalTexture("_GlassMirror", shown); _bend.SetGlobalFloat(Water, 0); _bend.SetGlobalFloat("_GlassCurve", Settings.CurveOn); _bend.SetGlobalFloat("_GlassSky", Sea.SkyFromBelow);
                 _bend.SetGlobalVector("_GlassEye", a.Eye - (Vector3)a.Move); _bend.SetGlobalVector("_GlassX", a.LastX); _bend.SetGlobalVector("_GlassY", a.LastY); _bend.SetGlobalVector("_GlassZ", a.LastZ);
                 _bend.SetGlobalTexture("_GlassFound", _found != null ? (Texture)_found : Texture2D.blackTexture);
-                // Glass seen through the glass around the eye (KI-86). That pane shows the picture from before anything was bent, so for it the far panes are bent in a copy of the picture first.
-                bool through = Settings.BendThrough.On && _bends.Exists(p => p.Over == 0) && _bends.Exists(p => Through(p) > 0);
-                _bend.SetGlobalTexture("_GlassFar", Texture2D.blackTexture);
-                if (through)
+                foreach (var p in _bends) { _bend.SetGlobalVector(Sides, p.Now); _bend.SetGlobalFloat(Over, p.Over); for (int i = 0; i < p.Parts.Length; i++) if (p.Skin[i] == _glass) _bend.DrawRenderer(p.On, _glass, p.Parts[i], 8); }
+                foreach (var p in _bends)
                 {
-                    _bend.GetTemporaryRT(Bent2, -1, -1, 24, FilterMode.Point, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear); _bend.SetRenderTarget(Bent2); _bend.ClearRenderTarget(true, true, Color.clear);
-                    foreach (var p in _bends) if (Through(p) > 0) DrawNear(p); foreach (var p in _bends) { float share = Through(p); if (share > 0) DrawBent(p, share, marked); }
-                    _bend.GetTemporaryRT(Behind2, -1, -1, 0, FilterMode.Bilinear, RenderTextureFormat.DefaultHDR, RenderTextureReadWrite.Linear); _bend.Blit(Behind, Behind2); _bend.SetGlobalTexture(Bent, Bent2); _bend.SetRenderTarget(Behind2); _bend.DrawProcedural(Matrix4x4.identity, _glass, 3, MeshTopology.Triangles, 3); _bend.SetGlobalTexture("_GlassFar", Bent2); _bend.SetRenderTarget(Bent);
+                    _bend.SetGlobalFloat(Id_, p.Id);
+                    _bend.SetGlobalVector(Seed, p.Seed); _bend.SetGlobalMatrix(Was, p.Side == Side.Craft ? p.Was : Matrix4x4.identity); _bend.SetGlobalVector(Sides, p.Now); _bend.SetGlobalFloat(How, Mathf.Clamp(p.How - 1, 0, 2)); _bend.SetGlobalFloat(Over, p.Over); _bend.SetGlobalFloat(Bend, p.Bend); _bend.SetGlobalFloat(Gain, p.Gain); _bend.SetGlobalVector(Axis, new Vector4(p.Axis.x, p.Axis.y, p.Axis.z, p.Axis != Vector3.zero ? 1 : 0)); _bend.SetGlobalMatrix(To, p.To); _bend.SetGlobalMatrix(From, p.To.inverse); _bend.SetGlobalVector(Shape, p.Shape);
+                    for (int i = 0; i < p.Parts.Length; i++) if (p.Skin[i] == _glass) { _bend.SetGlobalFloat("_GlassPlain", p.Plain[i]); _bend.DrawRenderer(p.On, _glass, p.Parts[i], 2); }
                 }
-                foreach (var p in _bends) DrawNear(p);
-                foreach (var p in _bends) { if (through) _bend.SetGlobalTexture(Behind, p.Over == 0 ? Behind2 : Behind); DrawBent(p, 0, marked); }
-                if (through) { _bend.ReleaseTemporaryRT(Behind2); _bend.ReleaseTemporaryRT(Bent2); }
                 _bend.SetGlobalTexture(Bent, Bent); _bend.SetRenderTarget(BuiltinRenderTextureType.CameraTarget); _bend.DrawProcedural(Matrix4x4.identity, _glass, 3, MeshTopology.Triangles, 3);
                 if (layered) { _layers[0] = veils.GetTextureA(); _layers[1] = veils.GetTextureB(); _bend.SetRenderTarget(_layers, BuiltinRenderTextureType.CameraTarget); _bend.DrawProcedural(Matrix4x4.identity, _glass, 4, MeshTopology.Triangles, 3); _bend.SetRenderTarget(BuiltinRenderTextureType.CameraTarget); }
                 _bend.ReleaseTemporaryRT(Tint); _bend.ReleaseTemporaryRT(Veil); _bend.ReleaseTemporaryRT(Behind); _bend.ReleaseTemporaryRT(Bent);

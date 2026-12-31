@@ -2,7 +2,7 @@
 Texture2DArray _FlFine, _FlFineMove, _FlSoft, _FlSoftMore, _FlSoftMove; // our own series, made by tools/effect-pictures. fine: water and ink; soft: smoke, lit from six sides
 float4 _FlStrong;                           // the sliders: water, smoke and fire, sparks and bits
 float4 _FlSet;                              // what it is (1 torn water, 2 smoke and mist, 3 bubbles, 4 threads of ink and blood, 5 fire; 6 and more: FlatBits.hlsl), first frame, frames, times through them in a life
-float4 _FlMore;                             // widest movement in the series; how much of the body is seen: clear water 0, sap and blood 1; cover; for bubbles their size in metres, for smoke 1 = goes round without an end
+float4 _FlMore;                             // widest movement in the series; how much of the body is seen: clear water 0, sap and blood 1, for smoke how dark it is itself, for bubbles how closely they fill the card; cover; for bubbles their size in metres, for smoke 1 = goes round without an end
 float4 _FlTiles;                            // pictures in the game's sheet, across and down: its place in them tells the place on the card
 
 // Between two frames everything moves on along its own way, so nothing jumps.
@@ -34,6 +34,14 @@ float3 SixWay(float3 at, float3 p, float3 a, float3 b, float3 right, float3 up, 
     }
     return Taken(light, raise);
 }
+// Light on white water in the air, as on the foam of the sea (Sea.shader): thick spray throws nearly all of it back, however bright that is.
+float3 White(float3 at, float3 p, float3 n)
+{
+    if (at.y < _FxSunFade.w) return LightOn(at, p, n * 0.9, 0, 1, 1); float3 q = p; q.y -= at.y - (_FxSunFade.w - 0.4); float share = SunInAir(p), up = at.y - _FxSunFade.w, to = dot(p / max(length(p), 1e-3), -_FxSunDir.xyz);
+    float3 light = _FxSunColor.rgb * share * (saturate(dot(n, -_FxSunDir.xyz) * 0.6 + 0.3) * 0.75 + 0.35 * pow(saturate(to), 6)) + _FxSky.rgb * lerp(0.35, 1, share) * (0.75 + 0.25 * n.y) + InGrid(q).rgb * saturate(1 - up / 8);
+    for (int k = 0; k < 16; k++) { float3 d = _FxFire[k].xyz - at; float dd = dot(d, d), r = _FxFire[k].w * _FxFire[k].w; light += _FxFireColor[k].rgb * (r / (r + dd)) * (0.5 + 0.5 * dot(n, d) / sqrt(max(dd, 1e-4))); }
+    return light * _FxOn.y;
+}
 // Colour of glowing gas from red to pale yellow.
 float3 Glow(float h) { return float3(1, 0.34, 0.07) * (h * h * 3.2) + float3(1, 0.62, 0.22) * (h * h * h * h * 5.5); }
 
@@ -49,20 +57,19 @@ Out Made(V i, float4 tint)
     if (_FlSet.x < 1.5)
     {
         // Water in the air: mirrors the sky and lets through what is behind, bent. Only what is torn very fine is white.
-        // A large splash is thrown up from its foot: the middle of the picture goes low and to one side, for each another one, so its strands fan upwards instead of standing out like a star.
-        float2 card = uv; if (_FlMore.y > 0) { float2 e = uv * (1 - uv) * 4; uv -= (0.17 * float2(-right.y, -up.y) + (float2(Rand2(own), Rand2(own + 3.7)) - 0.5) * 0.16) * e.x * e.y; }
-        float4 w = Series(_FlFine, Between(_FlFineMove, uv, age, false), dx, dy); w.xy = w.xy * 2 - 1; w.xy *= saturate(w.a * 4); float z = sqrt(saturate(1 - dot(w.xy, w.xy))); float3 n = normalize(right * w.x + up * w.y + near * (z + 0.02)), r = reflect(p / max(far, 1e-3), n);
-        float3 light = LightOn(i.at, p, 0, 1, 1, 1); bool wet = i.at.y < _FxSunFade.w; float edge = 0.03 + 0.97 * pow(1 - z, 4), to = saturate(dot(r, -_FxSunDir.xyz)); float3 sun = wet ? 0 : _FxSunColor.rgb * SunInAir(p) * (pow(to, 260) * 10 + pow(to, 30) * 0.35);
-        float mirror = w.a * saturate(edge + 0.05), body = w.a * _FlMore.y, fine = w.b * 0.75;
-        // White water is thick: a heap of it has a lit and a shaded side, its foot lies in its own shade, and no two heaps are equally bright.
-        if (_FlMore.y > 0) { float2 q = card * 2 - 1; float3 heap = normalize(right * q.x + up * q.y + near * sqrt(saturate(1.2 - dot(q, q))) + n * 0.6); light *= (0.30 + 0.45 * saturate(0.5 + 0.7 * dot(heap, wet ? float3(0, 1, 0) : -_FxSunDir.xyz))) * lerp(0.7, 1.05, saturate(dot(q, float2(right.y, up.y)) * 0.6 + 0.5)) * lerp(0.75, 1.1, Rand2(own + 9.1)); }
+        float4 w = Series(_FlFine, Between(_FlFineMove, uv, _FlMore.y > 0 ? lerp(0.15, 1, age) : age, false), dx, dy); [branch] if ((w.a + w.b) * fade < 0.004) return (Out)0; // most of a card is empty
+        w.xy = w.xy * 2 - 1; w.xy *= saturate(w.a * 4); float z = sqrt(saturate(1 - dot(w.xy, w.xy))); float3 n = normalize(right * w.x + up * w.y + near * (z + 0.02)), r = reflect(p / max(far, 1e-3), n);
+        bool wet = i.at.y < _FxSunFade.w; float edge = 0.03 + 0.97 * pow(1 - z, 4), to = saturate(dot(r, -_FxSunDir.xyz)); float3 sun = wet ? 0 : _FxSunColor.rgb * SunInAir(p) * (pow(to, 260) * 10 + pow(to, 30) * 0.35);
+        float mirror = w.a * saturate(edge + 0.05), body = w.a * _FlMore.y * (0.25 + 1.5 * saturate(1 - z)), fine = w.b * (_FlMore.y > 0 ? 0.65 : 0.75);
+        // White water is thick: a heap of it has a side towards the sun and one away from it, and its strands have too.
+        float2 q = uv * 2 - 1; float3 heap = normalize(right * q.x + up * q.y + near * sqrt(saturate(1.2 - dot(q, q))) + (right * w.x + up * w.y) * 0.8), light = White(i.at, p, heap) * (_FlMore.y > 0 ? 0.65 : 0.85); // sheets are seen through and white only where they are bent or torn
         float a = 1 - (1 - mirror) * (1 - body) * (1 - fine);
-        c.rgb = (light * (0.65 + 0.6 * saturate(r.y)) * mirror + (light * tint.rgb * lerp(1, 0.55 + 0.6 * z, 0.7)) * body + light * tint.rgb * fine + sun * w.a) / max(a, 1e-3); c.a = saturate(a * fade * _FlStrong.x * _FlMore.z); bend = w.xy * w.a * 0.03 * fade;
+        c.rgb = (light * (0.65 + 0.6 * saturate(r.y)) * mirror + (light * tint.rgb * lerp(0.75, 1, z)) * body + light * tint.rgb * fine + sun * w.a) / max(a, 1e-3); c.a = saturate(a * fade * _FlStrong.x * _FlMore.z); bend = w.xy * w.a * 0.03 * fade;
     }
     else if (_FlSet.x < 2.5)
     {
-        Two w = Between(_FlSoftMove, uv, age + _FlMore.w * own.y * 7, _FlMore.w > 0); float4 a = Series(_FlSoft, w, dx, dy), b = Series(_FlSoftMore, w, dx, dy); c.a = a.a * fade * _FlStrong.y * _FlMore.z; // those that go round begin anywhere
-        c.a = saturate(c.a); c.rgb = saturate(tint.rgb) * SixWay(i.at, p, a.rgb, b.rgb, right, up, near, 1);
+        Two w = Between(_FlSoftMove, uv, age + _FlMore.w * own.y * 7, _FlMore.w > 0); float4 a = Series(_FlSoft, w, dx, dy), b = Series(_FlSoftMore, w, dx, dy); float thick = abs(_FlMore.z), body = thick > 1 ? 1 - pow(1 - saturate(a.a), thick) : a.a * thick; c.a = body * fade * (_FlMore.z < 0 ? _FlStrong.x : _FlStrong.y); // those that go round begin anywhere
+        c.a = saturate(c.a); c.rgb = saturate(tint.rgb) * (1 - _FlMore.y) * SixWay(i.at, p, a.rgb, b.rgb, right, up, near, 1);
     }
     else if (_FlSet.x > 4.5)
     {
@@ -76,17 +83,17 @@ Out Made(V i, float4 tint)
     {
         // Ink, blood, sap: threads in the water. The picture holds which way each thread is turned and how deep it lies in the others' shade.
         float4 w = Series(_FlFine, Between(_FlFineMove, uv, age, false), dx, dy); float2 turned = w.xy * 2 - 1; float3 n = right * turned.x + up * turned.y, to = -(i.at.y < _FxSunFade.w ? _FxSunWet.xyz : _FxSunDir.xyz);
-        c.a = saturate(w.a * fade * _FlStrong.x * _FlMore.z); c.rgb = pow(saturate(tint.rgb), 1 + 0.5 * w.a) * LightOn(i.at, p, 0, 1, 1, 1) * clamp(0.35 + 0.65 * w.b + dot(n, to) * 0.9 + dot(n, float3(0, 1, 0)) * 0.35, 0.15, 1.5) * lerp(1, 0.72, w.a);
+        c.a = saturate(w.a * fade * _FlStrong.y * _FlMore.z); c.rgb = pow(saturate(tint.rgb), 1 + 0.5 * w.a) * LightOn(i.at, p, 0, 1, 1, 1) * clamp(0.35 + 0.65 * w.b + dot(n, to) * 0.9 + dot(n, float3(0, 1, 0)) * 0.35, 0.15, 1.5) * lerp(1, 0.72, w.a);
     }
     else
     {
         // A swarm of bubbles where the ones in Floating.shader have no light: inside a base.
-        float3 light = LightOn(i.at, p, 0, 1, 1, 1); float a = 0; float3 sum = 0; float size = max(i.own.w, 0.05); float2 q = (uv - 0.5) * size; float edge = saturate((0.5 - length(uv - 0.5)) * 4); float drift = Smooth2(uv * 4 + own * 9 - float2(0, age * 0.8), own.x) * 0.65 + Smooth2(uv * 9 + own * 5 - float2(0, age * 1.6), own.y) * 0.35; edge *= smoothstep(0.28, 0.62, drift); // in drifts, not an even carpet
+        float3 light = LightOn(i.at, p, 0, 1, 1, 1); float a = 0; float3 sum = 0; float size = max(i.own.w, 0.05); float2 q = (uv - 0.5) * size; float edge = saturate((0.5 - length(uv - 0.5)) * 4); float drift = Smooth2(uv * 4 + own * 9 - float2(0, age * 0.8), own.x) * 0.65 + Smooth2(uv * 9 + own * 5 - float2(0, age * 1.6), own.y) * 0.35; edge *= smoothstep(0.28, 0.62, drift + _FlMore.y); // in drifts, not an even carpet
         for (int layer = 0; layer < 2; layer++)
         {
-            float cell = _FlMore.w * (layer ? 3.2 : 1.6), t = age * 0.12 * (layer ? 1.4 : 1); float2 g = q / cell + own * 57 + layer * 13 - float2(0, t / cell), id = floor(g), f = frac(g) - 0.5; float k = Rand2(id), keep = step(0.45, Rand2(id + 7.3));
+            float cell = _FlMore.w * (layer ? 3.2 : 1.6), t = age * 0.12 * (layer ? 1.4 : 1); float2 g = q / cell + own * 57 + layer * 13 - float2(0, t / cell), id = floor(g), f = frac(g) - 0.5; float k = Rand2(id), keep = step(0.2, Rand2(id + 7.3));
             float radius = lerp(0.12, 0.36, k * k); f += (float2(Rand2(id + 3.1), Rand2(id + 5.7)) - 0.5) * (1 - 2 * radius) * 0.9; float d = length(f) / radius, soft = fwidth(q.x) / (cell * radius), skin = smoothstep(0.6, 0.85, d), on = keep * saturate((1 - d) / max(soft, 0.05));
-            float shine = pow(saturate(1 - length(f / radius - float2(-0.3, 0.42)) * 2.2), 2) * 2, here = on * saturate(0.10 + 0.55 * skin + shine); sum += light * (0.25 + 0.7 * skin * (0.5 - 0.5 * f.y / radius) + shine) * here; a += here;
+            float shine = pow(saturate(1 - length(f / radius - float2(-0.3, 0.42)) * 2.2), 2) * 2, here = on * saturate(0.22 + 0.7 * skin + shine); sum += light * (0.55 + 1.1 * skin * (0.6 - 0.4 * f.y / radius) + shine * 1.5) * here; a += here;
             bend += f * on * 0.03;
         }
         c = float4(sum / max(a, 1e-3), saturate(a * edge * fade * _FlStrong.x * _FlMore.z)); bend *= edge * fade;

@@ -16,7 +16,7 @@ namespace Photic
         private static readonly AccessTools.FieldRef<ColorCorrection, float> GameExposure = AccessTools.FieldRefAccess<ColorCorrection, float>("exposure");
         private static readonly int CurveId = Shader.PropertyToID("_PhoticCurve"), HighlightsId = Shader.PropertyToID("_PhoticHighlights"), CustomId = Shader.PropertyToID("_PhoticCustom"), ExposureId = Shader.PropertyToID("_PhoticExposure"), BloomId = Shader.PropertyToID("_PhoticBloom"),
             BloomTexId = Shader.PropertyToID("_BloomTex"), GameBloomId = Shader.PropertyToID("_Bloom_Settings"), DirtTexId = Shader.PropertyToID("_Bloom_DirtTex"), DirtId = Shader.PropertyToID("_Bloom_DirtIntensity"),
-            BlurId = Shader.PropertyToID("_PhoticBlur"), BlurTexId = Shader.PropertyToID("_DepthOfFieldTex"), BlurSizeId = Shader.PropertyToID("_DepthOfFieldCoCTex"), GameBlurId = Shader.PropertyToID("_DepthOfFieldParams");
+            FlareId = Shader.PropertyToID("_PhoticFlare"), FlareTexId = Shader.PropertyToID("_FlareTex"), BlurId = Shader.PropertyToID("_PhoticBlur"), BlurTexId = Shader.PropertyToID("_DepthOfFieldTex"), BlurSizeId = Shader.PropertyToID("_DepthOfFieldCoCTex"), GameBlurId = Shader.PropertyToID("_DepthOfFieldParams");
 
         /// The original lighting keeps the game's own look.
         public static bool On => _material != null && Settings.ToneMapping > 0 && Illumination.Main != null && Illumination.Main.Show != Illumination.View.Off;
@@ -54,11 +54,12 @@ namespace Photic
             bool dirt = game.IsKeywordEnabled("BLOOM_LENS_DIRT"), simple = On && pass == 0 && !game.shaderKeywords.Any(Others.Contains); var cam = Watch.Camera;
             if (simple && (_of == null || _of.gameObject != cam?.gameObject)) _of = cam != null ? cam.GetComponent<ColorCorrection>() : null;
             if (!simple || _of == null || !_of.enabled) { Skipped = $"on {On}, pass {pass}, switches {string.Join(" ", game.shaderKeywords)}, colour step {(_of == null ? "missing" : _of.enabled ? "on" : "off")}"; UnityEngine.Graphics.Blit(from, to, game, pass); return; }
-            Curve(_material); _material.SetFloat(ExposureId, 2 * GameExposure(_of) * Dither.Exposure(_of)); // the game's own last step doubles
-            bool bloom = dirt || game.IsKeywordEnabled("BLOOM"); Vector4 b = bloom ? game.GetVector(GameBloomId) : Vector4.zero; if (bloom) _material.SetTexture(BloomTexId, game.GetTexture(BloomTexId)); if (dirt) _material.SetTexture(DirtTexId, game.GetTexture(DirtTexId));
+            Curve(_material); float exposure = 2 * GameExposure(_of) * Dither.Exposure(_of); _material.SetFloat(ExposureId, exposure); // the game's own last step doubles
+            bool below = cam.transform.position.y < Ocean.GetOceanLevel(); var flares = Flares.Draw(from, exposure, below); _material.SetFloat(FlareId, flares != null ? 1 : 0); if (flares != null) _material.SetTexture(FlareTexId, flares);
+            bool bloom = dirt || game.IsKeywordEnabled("BLOOM"); Vector4 b = bloom ? game.GetVector(GameBloomId) : Vector4.zero; if (bloom) _material.SetTexture(BloomTexId, game.GetTexture(BloomTexId)); if (dirt) { var ours = Flares.Dirt((below ? Settings.DirtBelow : Settings.DirtAbove).Int, from.width, from.height); _material.SetTexture(DirtTexId, ours != null ? ours : game.GetTexture(DirtTexId)); }
             bool blur = game.IsKeywordEnabled("DEPTH_OF_FIELD") && _blur != null && _blurSize != null; _material.SetFloat(BlurId, blur ? game.GetVector(GameBlurId).z : 0); if (blur) { _material.SetTexture(BlurTexId, _blur); _material.SetTexture(BlurSizeId, _blurSize); }
             _material.SetVector(BloomId, new Vector4(b.x, b.y, dirt ? game.GetFloat(DirtId) : 0, 0));
-            if (Upscaler.Hdr && to != null) HdrOutput.Curve(from, to, _material); else UnityEngine.Graphics.Blit(from, to, _material, 0); _done = Time.frameCount; Frames++;
+            if (Upscaler.Hdr && to != null) HdrOutput.Curve(from, to, _material); else UnityEngine.Graphics.Blit(from, to, _material, 0); if (flares != null) RenderTexture.ReleaseTemporary(flares); _done = Time.frameCount; Frames++;
         }
     }
 }

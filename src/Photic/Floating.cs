@@ -59,14 +59,14 @@ namespace Photic
                     if (_taken.ContainsKey(id)) continue; bool cloud = IsCloud(r.sharedMaterial); if (!cloud && !IsBubble(r.sharedMaterial) || r.renderMode == ParticleSystemRenderMode.Mesh || (r.transform.position - eye).sqrMagnitude > Far * Far) continue;
                     var s = r.GetComponent<ParticleSystem>(); if (s == null) continue; var m = s.main; // a copy of something, with parts taken off
                     _taken[id] = new Taken { System = s, Renderer = r, Culling = m.cullingMode, Share = cloud ? 1 : 0.75f, Cloud = cloud }; // a bubble fills about three quarters of its picture
-                    // Two hundred bubbles up to 60 cm wide are always around the player, 40 m far. The game shows little of them: none nearer than its picture's fading distance, and none larger than a hundredth of the screen.
-                    if (r.transform.parent != null && r.transform.parent.name.StartsWith("WaterParticles", StringComparison.Ordinal)) { var t = _taken[id]; t.Around = true; t.From = r.sharedMaterial.GetFloat("_ClipOffset"); t.Over = Mathf.Max(0.01f, t.From + r.sharedMaterial.GetFloat("_ClipFade")); t.Most = r.maxParticleSize; } // TRIAL(T-79)
+                    // Two hundred bubbles up to 60 cm wide are always around the player, 40 m far. The game shows little of them: none nearer than its picture's fading distance, and none wider than a hundredth of the screen.
+                    if (r.transform.parent != null && r.transform.parent.name.StartsWith("WaterParticles", StringComparison.Ordinal)) { var t = _taken[id]; t.Around = true; t.From = r.sharedMaterial.GetFloat("_ClipOffset"); t.Over = Mathf.Max(0.01f, t.From + r.sharedMaterial.GetFloat("_ClipFade")); t.Most = r.maxParticleSize; }
                     r.forceRenderingOff = true; if (m.cullingMode != ParticleSystemCullingMode.AlwaysSimulate) m.cullingMode = ParticleSystemCullingMode.AlwaysSimulate; // unseen ones would stop
                 }
             }
             Hide(dust);
             if (!bubbles && _taken.Count > 0) { foreach (var t in _taken.Values) Return(t); _taken.Clear(); }
-            Bubbles = 0; _gone.Clear(); var lens = Watch.Camera; var ahead = lens != null ? lens.transform.forward : Vector3.forward; float tall = lens != null ? 2 / lens.projectionMatrix.m11 : 1; // height of the picture at 1 m
+            Bubbles = 0; _gone.Clear(); var lens = Watch.Camera; var ahead = lens != null ? lens.transform.forward : Vector3.forward; float wide = lens != null ? 2 / lens.projectionMatrix.m00 : 1; // width of the picture at 1 m
             for (int i = _large.Count - 1; i >= 0; i--)
             {
                 var l = _large[i]; if (l.Of == null || l.On == null) { _large.RemoveAt(i); continue; } var at = l.On.bounds.center; bool ours = bubbles && (at - eye).sqrMagnitude < Far * Far; if (l.On.forceRenderingOff != ours) l.On.forceRenderingOff = ours;
@@ -90,7 +90,7 @@ namespace Photic
                     if (size <= 0) continue;
                     if (t.Cloud) { Swarm(_read[i], size, world ? _read[i].position : place.TransformPoint(_read[i].position), world ? _read[i].velocity : place.TransformVector(_read[i].velocity), t); continue; }
                     var at = world ? _read[i].position : place.TransformPoint(_read[i].position); float alpha = _read[i].GetCurrentColor(t.System).a / 255f * 2;
-                    if (t.Around) { float d = Vector3.Dot(at - eye, ahead); alpha *= 0.5f * Mathf.Clamp01((d - t.From) / t.Over); if (alpha <= 0) continue; size = Mathf.Min(size, t.Most * tall * d * t.Share); }
+                    if (t.Around) { float d = Vector3.Dot(at - eye, ahead); alpha *= 0.4f * Mathf.Clamp01((d - t.From) / t.Over); if (alpha <= 0) continue; size = Mathf.Min(size, t.Most * wide * d * t.Share); } // a fifth fainter than the game has them
                     _bubbles[Bubbles++] = new Bubble { At = at, Size = size, Alpha = Mathf.Clamp01(alpha), Seed = (_read[i].randomSeed & 1023) / 1024f };
                 }
             }

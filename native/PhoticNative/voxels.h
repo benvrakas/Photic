@@ -3,7 +3,7 @@
 namespace voxels
 {
     static const int kLevels = 4, kSide = 32; static const uint32_t kBlocks = 24576; static const float kFinest = 0.25f; // as in voxels.hlsli
-    static const uint64_t kBytes = 256ull + kLevels * kSide * kSide * kSide * 12ull + kBlocks * 4ull + kBlocks * 1536ull;
+    static const uint64_t kBytes = 256ull + kLevels * kSide * kSide * kSide * 12ull + kBlocks * 4ull + kBlocks * 1536ull + kLevels * 4096ull;
     static const uint32_t kTrianglesAtOnce = 1500000, kCallsAtOnce = 800; // per frame; a single box may go over it
     struct Place { float rows[12]; uint32_t instance, pad[3]; };
     struct Thing { bool in = false; uint32_t mesh = 0; float rows[12], lo[3], hi[3]; };      // as it is in the voxels
@@ -11,11 +11,11 @@ namespace voxels
     struct Level { int lo[3]; bool ready = false; int slab = 0; };                            // slab: how much of a new level is done
     struct Call { uint32_t geometry, thing, triangles, first; bool holes; };
     static ComPtr<ID3D12Resource> g_store; static Table g_places; static std::vector<Thing> g_things; static Level g_levels[kLevels]; static std::vector<Box> g_dirty; static bool g_new = true;
-    static ComPtr<ID3D12PipelineState> g_empty, g_fill, g_take, g_ready, g_first;
+    static ComPtr<ID3D12PipelineState> g_empty, g_fill, g_take, g_ready, g_first, g_wide;
 
     static bool Create()
     {
-        struct { const void* code; size_t size; ComPtr<ID3D12PipelineState>* to; } all[] = { { g_voxelEmpty, sizeof g_voxelEmpty, std::addressof(g_empty) }, { g_voxelFill, sizeof g_voxelFill, std::addressof(g_fill) }, { g_voxelStore, sizeof g_voxelStore, std::addressof(g_take) }, { g_voxelReady, sizeof g_voxelReady, std::addressof(g_ready) }, { g_voxelNew, sizeof g_voxelNew, std::addressof(g_first) } };
+        struct { const void* code; size_t size; ComPtr<ID3D12PipelineState>* to; } all[] = { { g_voxelEmpty, sizeof g_voxelEmpty, std::addressof(g_empty) }, { g_voxelFill, sizeof g_voxelFill, std::addressof(g_fill) }, { g_voxelStore, sizeof g_voxelStore, std::addressof(g_take) }, { g_voxelReady, sizeof g_voxelReady, std::addressof(g_ready) }, { g_voxelNew, sizeof g_voxelNew, std::addressof(g_first) }, { g_voxelWide, sizeof g_voxelWide, std::addressof(g_wide) } };
         for (auto& x : all) { D3D12_COMPUTE_PIPELINE_STATE_DESC d = {}; d.pRootSignature = g_root.Get(); d.CS = { x.code, x.size }; if (!Ok(g_dev->CreateComputePipelineState(&d, IID_PPV_ARGS(&*x.to)), "voxel shader")) return false; }
         return true;
     }
@@ -89,7 +89,7 @@ namespace voxels
     // With all tables bound. Leaves the voxels ready for reading.
     static void Build(ID3D12GraphicsCommandList4* l, const float* eye)
     {
-        l->SetComputeRootUnorderedAccessView(15, g_store->GetGPUVirtualAddress()); uint32_t triangles = 0, calls = 0; bool worked = g_new; if (g_new) { g_new = false; l->SetPipelineState(g_first.Get()); l->Dispatch(kBlocks / 64, 1, 1); UavBarrier(l); }
+        l->SetComputeRootUnorderedAccessView(15, g_store->GetGPUVirtualAddress()); uint32_t triangles = 0, calls = 0, anew = 0; bool worked = g_new; if (g_new) { g_new = false; l->SetPipelineState(g_first.Get()); l->Dispatch(kBlocks / 64, 1, 1); UavBarrier(l); }
         auto room = [&] { return triangles < kTrianglesAtOnce && calls < kCallsAtOnce; };
         for (int level = 0; level < kLevels && room(); level++)
         {
@@ -98,22 +98,23 @@ namespace voxels
             if (!w.ready)
             {
                 if (!w.slab) memcpy(w.lo, want, 12);
-                while (w.slab < 4 && room()) { Box b = { level, { w.lo[0], w.lo[1], w.lo[2] + w.slab * 8 }, { kSide, kSide, 8 } }; Make(l, b, triangles, calls); w.slab++; worked = true; }
+                while (w.slab < 4 && room()) { Box b = { level, { w.lo[0], w.lo[1], w.lo[2] + w.slab * 8 }, { kSide, kSide, 8 } }; Make(l, b, triangles, calls); w.slab++; anew |= 1 << level; worked = true; }
                 if (w.slab == 4) { w.ready = true; Ready(l, level); Log("voxels: level %d ready; this frame %u triangles in %u calls", level, triangles, calls); } continue;
             }
             for (int k = 0; k < 3 && room(); k++)
             {
                 int go = want[k] - w.lo[k]; if (!go) continue; int wide = (std::min)(abs(go), 4); Box b = { level, { w.lo[0], w.lo[1], w.lo[2] }, { kSide, kSide, kSide } }; b.lo[k] = go > 0 ? w.lo[k] + kSide : w.lo[k] - wide; b.many[k] = wide;
-                Make(l, b, triangles, calls); w.lo[k] += go > 0 ? wide : -wide; Ready(l, level); worked = true;
+                Make(l, b, triangles, calls); anew |= 1 << level; w.lo[k] += go > 0 ? wide : -wide; Ready(l, level); worked = true;
             }
         }
         size_t done = 0;
         for (; done < g_dirty.size() && room(); done++)
         {
             Box b = g_dirty[done]; auto& w = g_levels[b.level]; bool any = true; for (int k = 0; k < 3; k++) { int from = (std::max)(b.lo[k], w.lo[k]), to = (std::min)(b.lo[k] + b.many[k], w.lo[k] + kSide); b.lo[k] = from; b.many[k] = to - from; any &= to > from; }
-            if (any) { Make(l, b, triangles, calls); worked = true; }
+            if (any) { Make(l, b, triangles, calls); anew |= 1 << b.level; worked = true; }
         }
         g_dirty.erase(g_dirty.begin(), g_dirty.begin() + done);
+        if (anew) { const int none[3] = {}; l->SetPipelineState(g_wide.Get()); for (int level = 0; level < kLevels; level++) if (anew >> level & 1) { Tell(l, 0, level << 15, 0, 0, none, none); l->Dispatch(2, 2, 2); } UavBarrier(l); }
         if (worked) Barrier(l, g_store.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
 }

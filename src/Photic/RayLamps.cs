@@ -27,7 +27,22 @@ namespace Photic
         // glowing panel, one named "bounce". With path tracing the glow itself gives that light, so those would count twice. Each lamp is judged by how much the glowing
         // surfaces around it give off. Nothing is changed on the game's own lamps: they are only left out here. Test "lamps" lists them all.
         public enum Role { Lamp, Doubled, Fake, Flames }
-        public class Verdict { public Role Is; public float Glow, Own, Around; public Vector3 Offset, Half; public bool Asked, Beam, Sure, Alone, Natural, Moving; public Vector3 Keep, Want = Vector3.one, Goal = Vector3.one; } // Natural: a lamp of a plant or a cave; Keep: the share of its light that is used now
+        public class Verdict { public Role Is; public float Glow, Own, Around; public Vector3 Offset, Half; public bool Asked, Beam, Sure, Alone, Natural, Moving, Bare; public Vector3 Keep, Want = Vector3.one, Goal = Vector3.one; } // Natural: a lamp of a plant or a cave; Keep: the share of its light that is used now
+        /// The game also hangs spotlights in empty water or air, only for the mood, such as nine of 150 m over the Sea Emperor. It paints no cone there. What they light stays as it is, but a real beam
+        /// would begin with a hard tip in the middle of nowhere, so theirs is weaker and fades in (volume.hlsl). A lamp is: a cone the game paints itself, a mesh of the same thing close by (2 m at most
+        /// in all of the game's files), anything that can move or be built, or a glowing surface close by, which Answer() finds out: the panels in alien halls are things of their own.
+        private const float LampReach = 2.5f, LampGlow = 0.1f;
+        private static bool HasLamp(Light l)
+        {
+            if (l.GetComponentInParent<VFXVolumetricLight>() != null || Indoors(l) || l.GetComponentInParent<PlayerTool>() != null || l.GetComponentInParent<Creature>() != null || l.GetComponentInParent<Rigidbody>() != null) return true;
+            var whole = l.GetComponentInParent<UniqueIdentifier>(); var root = whole != null ? whole.transform : l.transform.parent != null ? l.transform.parent : l.transform;
+            root.GetComponentsInChildren(true, _shapes); var at = l.transform.position; foreach (var r in _shapes) if (!(r is ParticleSystemRenderer) && r.bounds.SqrDistance(at) < LampReach * LampReach) return true;
+            return false;
+        }
+        /// One bit for each of Lamps: a light without a lamp.
+        internal uint Bare0, Bare1;
+        /// For tests: TRIAL(T-137) every light has a lamp, as before.
+        public static bool AllLamped;
         private readonly Dictionary<int, Verdict> _verdicts = new Dictionary<int, Verdict>();
         private const float Enough = 0.15f; // share of the lamp's own light that the glow around it must have
         /// For tests: count every lamp.
@@ -78,6 +93,7 @@ namespace Photic
                 if (!_verdicts.TryGetValue(id, out var v))
                 {
                     _verdicts[id] = v = new Verdict { Beam = l.type == LightType.Spot || l.GetComponentInParent<PlayerTool>() != null }; // no glowing surface throws a beam
+                    if (l.type == LightType.Spot) v.Bare = !HasLamp(l);
                     if (!v.Beam)
                     {
                         v.Alone = Alone(l); v.Around = v.Alone ? AroundAlone(l) : AroundWhole(l); bool fire = !Indoors(l) && Named(l, FireNames);
@@ -92,6 +108,7 @@ namespace Photic
                     }
                 }
                 if (v.Asked && v.Alone && !v.Sure && v.Is == Role.Lamp && TwinIsDoubled(l)) v.Is = Role.Doubled;
+                if (v.Bare && l.isActiveAndEnabled) { var b = l.transform.position; _places[n] = new Vector4(b.x, b.y, b.z, -LampReach); _askedOf[n] = l; _asked[n++] = v; if (n == Judged_) break; continue; }
                 if (v.Beam || v.Sure || v.Is == Role.Doubled && !v.Natural || v.Is == Role.Fake || !l.isActiveAndEnabled || l.intensity <= 0) continue; // once known it stays so: a glow that is turned down must not bring the lamp back
                 var c = l.color.linear; float own = Mathf.Max(c.r, c.g, c.b) * Mathf.GammaToLinearSpace(l.intensity) * l.range * l.range * 0.04f; if (own > v.Own) v.Own = own; // some flicker or fade in: the brightest counts
                 var p = l.transform.position; _places[n] = new Vector4(p.x, p.y, p.z, l.GetComponentInParent<Creature>() != null ? v.Around : -v.Around); _askedOf[n] = l; _asked[n++] = v; if (n == Judged_) break; // creatures that only swim by do not count
@@ -104,7 +121,7 @@ namespace Photic
         private void Answer()
         {
             int n = _toAsk; if (n == 0 || !NativeRays.GlowNear(_places, n, Night, _glow, ++_tries > 10)) return; _toAsk = 0; for (int i = 0; i < n; i++) if (_askedOf[i] == null) return; // a lamp that is gone: the next look asks again
-            for (int i = 0; i < n; i++) { var v = _asked[i]; v.Asked = true; v.Glow = Mathf.Max(v.Glow, _glow[i].w * Settings.NormalGlow / Mathf.PI); if (v.Glow > v.Own * Enough) v.Is = Role.Doubled; if (v.Natural) v.Want = Rest(_askedOf[i], v, _glow[i]); }
+            for (int i = 0; i < n; i++) { var v = _asked[i]; v.Asked = true; v.Glow = Mathf.Max(v.Glow, _glow[i].w * Settings.NormalGlow / Mathf.PI); if (v.Beam) { if (v.Glow > LampGlow) v.Bare = false; continue; } if (v.Glow > v.Own * Enough) v.Is = Role.Doubled; if (v.Natural) v.Want = Rest(_askedOf[i], v, _glow[i]); }
             for (int i = 0; i < n; i++) { var v = _asked[i]; if (!v.Natural) continue; v.Goal = v.Alone ? OfTwins(_askedOf[i], v.Want) : v.Want; for (int k = 0; k < 3; k++) if (Mathf.Abs(v.Goal[k] - v.Keep[k]) > 0.06f) v.Moving = true; }
             if (_verdicts.Count > 4000) _verdicts.Clear();
         }
@@ -183,7 +200,7 @@ namespace Photic
                 Judge();
             }
             else Answer();
-            Count = 0; LeftOut = 0;
+            Count = 0; LeftOut = 0; Bare0 = Bare1 = 0;
             foreach (var l in _near)
             {
                 if (l == null || !l.isActiveAndEnabled || l.intensity <= 0) continue;
@@ -203,6 +220,7 @@ namespace Photic
                 float times = kind * Settings.LampsAll; if (times <= 0) continue;
                 var c = l.color.linear * (Mathf.GammaToLinearSpace(l.intensity) * times); // how Unity itself combines them with this game's settings
                 bool spot = l.type == LightType.Spot, soft = Whole && !KeepAll, wide = v != null && !v.Beam && (v.Is == Role.Flames || v.Alone);
+                if (spot && !AllLamped && _verdicts.TryGetValue(id, out var its) && its.Bare) { if (Count < 32) Bare0 |= 1u << Count; else Bare1 |= 1u << (Count - 32); }
                 Lamps[Count++] = new NativeRays.Lamp
                 {
                     At = l.transform.position + (wide ? v.Offset : Vector3.zero), Range = soft ? -l.range : l.range, Color = Vector3.Scale(new Vector3(c.r, c.g, c.b), keep), Dir = spot ? l.transform.forward : wide ? v.Half : Vector3.zero,
@@ -226,9 +244,6 @@ namespace Photic
             Vector3 c = SunColor; if (p.y >= SunFade.w) return c; float path = (SunFade.w - p.y) / Mathf.Max(-SunWet.y, 0.1f); return Vector3.Scale(c * SunWet.w, new Vector3(Mathf.Exp(-path * SunFade.x), Mathf.Exp(-path * SunFade.y), Mathf.Exp(-path * SunFade.z)));
         }
 
-        /// TRIAL: T-80. How much more the water itself takes from a low sun than it really would: its light is spread over a wider way below the surface, which the original does not know, so our water was dark an hour before sunset.
-        /// Only by day and at a low sun, only for the water: the ground gets what the waves let in. The beams are divided by it, their strength is right as it is.
-        internal float LowSun => Mathf.LerpUnclamped(1, Mathf.Min(SunWet.y / Mathf.Min(SunDir.y, -1e-3f), 4), Settings.LowWater * (1 - Night) * (1 - Mathf.SmoothStep(0, 1, (-SunDir.y - 0.25f) / 0.5f)));
         /// The way light takes below a flat sea, by Snell's law: steeper than above, and never flatter than about 41 degrees.
         internal static Vector3 Flat(Vector3 d, float k) { d = d.normalized; return new Vector3(d.x / k, -Mathf.Sqrt(Mathf.Max(1 - (1 - d.y * d.y) / (k * k), 1e-4f)), d.z / k); }
         /// The way sunlight takes under water, on average over the present waves, and how much of it gets in: everything that the sun does below the surface follows from this. A low sun is mostly mirrored away by a flat sea; waves turn their sides to it, let more in and send it on flatter.

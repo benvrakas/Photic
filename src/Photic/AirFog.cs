@@ -6,7 +6,7 @@ using UnityEngine.Rendering;
 
 namespace Photic
 {
-    /// Fog above the water (Air.hlsl, Air.compute): haze that is thickest at the sea, on some days a low, uneven layer of mist, and haze that hides the two islands from afar. Follows the time of day and the weather, both from the game's clock alone.
+    /// Fog above the water (Air.hlsl, Air.compute): haze that is thickest at the sea, on some days a low, uneven layer of mist, and a bank of cloud that hides the two islands from afar. Follows the time of day and the weather, both from the game's clock alone.
     /// Stands in for the game's even haze, of which VolumeFog.shader and Sea.shader otherwise draw the same amount at every height. Under water nothing here runs.
     public static unsafe class AirFog
     {
@@ -14,10 +14,8 @@ namespace Photic
         public static bool? Force; public static float? ForceMist; public static double? ForceTime;
         /// For films of the islands: without the haze that hides them, ours or the game's.
         public static bool HideBanks;
-        /// TRIAL(T-88): true = rain thickens the haze as before, without a veil of its own; only for the test to compare.
-        public static bool OldRain;
         public static bool Working { get; private set; }
-        /// The haze around the islands is ours, and the game's domes of cloud are off.
+        /// The clouds around the islands are ours, and the game's domes of cloud are off.
         public static bool Banks { get; private set; }
         public static string State => Working ? $"fog in the air: haze {_haze.x * 1000:0.000} per km up to {_haze.y:0} m, mist {_haze.z * 1000:0.00} per km up to {_haze.w:0} m, rain veil {_rain.x * 1000:0.00} per km, around the islands {_bank[0]:0.00} {_bank[1]:0.00}, {_lampCount} lamps, grid {(_grid ? "on" : "off")}, light with shadows {_look.y:0.00}" : "the game's own haze";
 
@@ -79,7 +77,7 @@ namespace Photic
         internal static void Tick(Camera cam, Vector3 eye, Vector4 corner, Vector4 right, Vector4 down, Vector4 x, Vector4 y, Vector4 z)
         {
             float sea = Ocean.GetOceanLevel(); var gi = Illumination.Main; var sky = uSkyManager.main;
-            bool want = (Force ?? Settings.AirOn.On) && Heavens.Working && Sea.Working && gi != null && gi.Fog.Working && gi.Lamps.SunFade.w > -1000 && eye.y > sea - 1.2f && sky != null && (Player.main == null || Player.main.displaySurfaceWater); // in the rooms of the Aurora the game shows neither sea nor fog
+            bool want = (Force ?? Settings.AirOn.On) && Heavens.Working && Sea.Working && gi != null && gi.Fog.Working && gi.Lamps.SunFade.w > -1000 && Sea.Above(eye) < 1.2f && sky != null && (Player.main == null || Player.main.displaySurfaceWater); // in the rooms of the Aurora the game shows neither sea nor fog
             bool shaded = Shades(eye, sea, sky); if (!want) { Off(); return; }
             if (_s == null)
             {
@@ -91,9 +89,9 @@ namespace Photic
             // ---- The day and the weather ----
             Vector3 sun = sky.SunDir.normalized, night = -sky.GetRealLightDirection().normalized; bool dark = sun.y < -0.12f; Vector3 way = dark ? night : sun;
             float change = Settings.AirChange, rain = Weather.Rain, cover = Heavens.Cover, low = 1 - Smooth(0.08f, 0.45f, sun.y), rush = Heavens.Rush;
-            double clock = ForceTime ?? Watch.Clock; float times = Mathf.Max(0.3f, 1 + change * (0.8f * (cover - 0.45f) + 0.35f * low + (OldRain ? 13 * Mathf.Pow(rain, 1.5f) : 0))), mist = ForceMist ?? MistNow(clock, clock + Watch.WeatherClock - Watch.Clock, sky.Timeline, Settings.AirOften);
+            double clock = ForceTime ?? Watch.Clock; float times = Mathf.Max(0.3f, 1 + change * (0.8f * (cover - 0.45f) + 0.35f * low)), mist = ForceMist ?? MistNow(clock, clock + Watch.WeatherClock - Watch.Clock, sky.Timeline, Settings.AirOften);
             _haze = new Vector4(GamesHaze * Settings.AirAmount * times, Mathf.Max(Settings.AirHeight, 10), 0.003f * Settings.AirMist * mist, 9 * Settings.AirMistHeight);
-            Rains(OldRain ? 0 : rain, sky);
+            Rains(rain, sky);
             float high = Smooth(-0.02f, 0.08f, way.y), shadows = Settings.AirBeams * (dark ? 0.35f : 0.75f) * high;
             float mean = Mathf.Lerp(1, 0.3f, Smooth(0.25f, 1, cover) * Settings.CloudShadows); _look = new Vector4(mean, Mathf.Min(shadows, 2.5f), 0.3f, sea);
 
@@ -104,14 +102,15 @@ namespace Photic
 
             // ---- Work ----
             int cells = _turn & 1; var c = _c; c.Clear(); NativeRays.Time(c, NativeRays.Part.Air, false);
-            c.SetGlobalVector("_AirOn", new Vector4(1, Near, Mathf.Log(Far / Near), _grid ? Deep : 0)); c.SetGlobalVector("_AirMore", new Vector4(Mathf.Max(0, eye.y - sea), _lampCount > 0 ? 1 : 0, eye.x, eye.z)); var round = Shader.GetGlobalTexture("_SkyMap"); if (round != null) c.SetGlobalTexture("_AirSky", round); c.SetGlobalVector("_AirX", x); c.SetGlobalVector("_AirY", y); c.SetGlobalVector("_AirZ", z); c.SetGlobalVector("_AirHaze", _haze); c.SetGlobalVector("_AirRain", _rain); c.SetGlobalVector("_AirVeil", _veil); c.SetGlobalVector("_AirFlash", _flash); c.SetGlobalVector("_AirLook", _look);
+            c.SetGlobalVector("_AirOn", new Vector4(1, Near, Mathf.Log(Far / Near), _grid ? Deep : 0)); c.SetGlobalVector("_AirMore", new Vector4(Mathf.Max(0, eye.y - sea), _lampCount > 0 ? 1 : 0, eye.x, eye.z)); var round = Shader.GetGlobalTexture("_SkyMap"); if (round != null) c.SetGlobalTexture("_AirSky", round); c.SetGlobalVector("_AirX", x); c.SetGlobalVector("_AirY", y); c.SetGlobalVector("_AirZ", z); c.SetGlobalVector("_AirHaze", _haze); c.SetGlobalVector("_AirRain", _rain); c.SetGlobalVector("_AirVeil", new Vector4(_veil.x, _veil.y, _veil.z, Settings.RainClouds)); c.SetGlobalVector("_AirFlash", _flash); c.SetGlobalVector("_AirLook", _look);
             Color all = Heavens.Average; float grey = Smooth(0.5f, 0.95f, cover); c.SetGlobalVector("_AirAll", new Vector4(all.r, all.g, all.b, grey));
-            for (int i = 0; i < 2; i++)
+            float near = 1e9f; for (int i = 0; i < 2; i++)
             {
-                // From afar they hide the island. Whoever comes closer sees them thin out, as the game's own do over the last 500 m.
-                float far = new Vector2(eye.x - Islands[i].x, eye.z - Islands[i].z).magnitude; _bank[i] = Banks ? Settings.BankMist * Smooth(480, 1000, far) : 0; c.SetGlobalVector(i == 0 ? "_AirBankA" : "_AirBankB", new Vector4(Islands[i].x, sea, Islands[i].z, _bank[i] * 0.0085f));
+                // TRIAL(T-125): a low bank, about as wide as the island (land up to 230 m from the middle, 84 and 156 m high), so that sky and Aurora stay free. Gone ashore.
+                float far = new Vector2(eye.x - Islands[i].x, eye.z - Islands[i].z).magnitude; near = Mathf.Min(near, far); _bank[i] = Banks ? Settings.BankMist * Smooth(200, 480, far) : 0; c.SetGlobalVector(i == 0 ? "_AirBankA" : "_AirBankB", new Vector4(Islands[i].x, sea, Islands[i].z, _bank[i] * 0.0048f));
             }
-            c.SetGlobalVector("_AirBankSize", new Vector4(480, 330));
+            if (near < 1100) Shore(eye, sea); else _shore = false; Vector4 land = Land; if (Settings.BankMist > 0) land = new Vector4(Mathf.Max(land.x, eye.x - 700), Mathf.Max(land.y, eye.z - 700), Mathf.Min(land.z, eye.x + 700), Mathf.Min(land.w, eye.z + 700)); // with the whole map loaded the islands only have to be hidden from afar
+            c.SetGlobalVector("_AirBankSize", new Vector4(210, 30, (float)(clock * 0.35 % 200000), Banks && _shore ? 1 : 0)); c.SetGlobalVector("_AirLand", land);
             if (_haze.z > 0)
             {
                 float blown = (float)(clock * 0.35 % 200000); c.SetComputeVectorParam(_s, "_AirWind", new Vector4(blown * 0.765f, blown * 0.644f, (float)(clock % 200000), Settings.AirVary)); // so slowly that only a time lapse shows it
@@ -141,24 +140,42 @@ namespace Photic
             NativeRays.Time(c, NativeRays.Part.Air, true); UnityEngine.Graphics.ExecuteCommandBuffer(c);
             _known = true; _lastEye = eye; _lastX = x; _lastY = y; _lastZ = z;
         }
+        /// Up to here land at the islands is shown (least x and z, greatest x and z). Ground comes and goes in whole blocks of 128 m, 350 to 600 m away; this end follows slowly, so that land comes out of the haze and goes back into it.
+        public static Vector4 Land { get; private set; } private static Vector4 _landTo; private static bool _shore; private static float _landNext; private static Vector3 _landEye;
+        private static void Shore(Vector3 eye, float sea)
+        {
+            if (!_shore || (eye - _landEye).sqrMagnitude > 60 * 60) { Land = new Vector4(eye.x, eye.z, eye.x, eye.z); _landNext = 0; } _shore = true; _landEye = eye;
+            if (Time.unscaledTime > _landNext) { _landNext = Time.unscaledTime + 0.25f; _landTo = ViewDistance.GroundEnds(new Vector3(eye.x, sea, eye.z), Land); }
+            float dt = Time.unscaledDeltaTime; float To(float at, float to, float sign) { float more = (to - at) * sign; return Mathf.MoveTowards(at, to, dt * (more < 0 ? 45 : more > 140 ? 300 : 12)); } // much at once: just arrived
+            Land = new Vector4(To(Land.x, _landTo.x, -1), To(Land.y, _landTo.y, -1), To(Land.z, _landTo.z, 1), To(Land.w, _landTo.w, 1));
+        }
         /// What the game's own see-through things fade by. They know one density for every height and one colour for every direction, so mist cannot be in it: the smoke high up on the Aurora turned into bright clouds.
         internal static void ForOthers()
         {
-            if (!Working) return; float veil = _rain.x * 0.6f, all = _haze.x + veil; Shader.SetGlobalFloat(ShaderPropertyID._SkyFogDensity, all); // 0.6: for things as high as the Aurora, as the veil gets thinner upwards
-            if (veil > 0) Shader.SetGlobalColor(ShaderPropertyID._SkyFogColor, Color.Lerp(Heavens.Horizon, _veil, veil / all));
+            if (!Working) return; float veil = _rain.x * 0.6f; Shader.SetGlobalFloat(ShaderPropertyID._SkyFogDensity, _haze.x + veil); if (veil <= 0) return; // 0.6: for things as high as the Aurora, as the veil gets thinner upwards
+            // The only far ones are the Aurora's smoke and fires: they get the colour that the veil has there, or they stand before it as spots.
+            var ship = CrashedShipExploder.main; Vector3 to = (ship != null ? ship.transform.position : new Vector3(1000, 0, 0)) - _lastEye; float far = to.magnitude, gone = Mathf.Exp(-veil * far), hazy = 1 - Mathf.Exp(-_haze.x * far); to.y += 60;
+            Shader.SetGlobalColor(ShaderPropertyID._SkyFogColor, (Heavens.Horizon * (hazy * gone) + VeilLight(to) * (1 - gone)) / Mathf.Max(1 - (1 - hazy) * gone, 1e-4f));
         }
 
         private const float RainHigh = 120; private static Vector4 _rain, _veil, _flash; private static float _drift;
         // The many drops between here and the distance. They take the same share of everything behind them, sky and clouds too, and bring one grey for all, so sea, sky and ship melt into each other.
         private static void Rains(float rain, uSkyManager sky)
         {
-            float full = rain / 0.75f; // a full storm. Sight (2 % left): about 6 km in light rain, 1 km in heavy rain, 400 m in a storm
+            float full = rain / 0.75f; // a full storm: the Aurora a shadow, its fires a glimmer. Heavy rain: faint. Light rain: a soft horizon. Down at the water splashes and spray make it four times as thick, or the sea would stay clear up to a hard line
             _drift = (_drift + Time.deltaTime * 6) % 100000; // by real time: on the game's clock the curtains would race in a time lapse
-            _rain = new Vector4((0.0009f * full + 0.0095f * full * full * full) * Settings.RainVeil, RainHigh, 0.45f * Smooth(0.2f, 0.6f, rain) * (1 - Heavens.Rush), _drift);
+            _rain = new Vector4((0.0005f * full + 0.0027f * full * full) * Settings.RainVeil, RainHigh, 0.25f * Smooth(0.2f, 0.6f, rain) * (1 - Heavens.Rush), _drift);
             Color all = Heavens.Average; float grey = all.r * 0.2126f + all.g * 0.7152f + all.b * 0.0722f; _veil = Color.Lerp(all, new Color(0.97f, 1, 1.04f) * grey, 0.7f) * VeilBright;
-            var from = Lightning.From; _flash = new Vector4(from.x, from.z, Lightning.Bright * Mathf.Clamp(3 / Lightning.Far, 0.5f, 1.6f) * 0.1f, 0);
+            var from = Lightning.From; bool bolt = Lightning.Bright > 0 && Shader.GetGlobalVector("_Bolt").w > 0; _flash = new Vector4(from.x, from.z, Lightning.Bright * Mathf.Clamp(3 / Lightning.Far, 0.5f, 1.6f), bolt ? Weather.CloudBase / (Lightning.Far * 1000) : 0);
         }
-        private const float VeilBright = 0.95f;
+        /// Light of the veil in a direction, as RainLight in Air.hlsl has it.
+        private static Color VeilLight(Vector3 d)
+        {
+            Color c = _veil; if (_flash.z <= 0) return c; d.Normalize(); float f = d.x * _flash.x + d.z * _flash.y, near = Mathf.Clamp01((f + 0.1f * d.y) / 1.005f), glow = 0.02f + 0.22f * Mathf.Pow(near, 6);
+            if (_flash.w > 0 && f > 0.3f) { float x = (d.z * _flash.x - d.x * _flash.y) / f / 0.11f; glow += 0.3f * Mathf.Exp(-x * x) * (1 - Smooth(0.3f * _flash.w, 1.5f * _flash.w, d.y / f)) * Mathf.Exp(Mathf.Min(d.y / f, 0) * 12); }
+            return c + new Color(0.62f, 0.72f, 1) * (glow * _flash.z);
+        }
+        private const float VeilBright = 0.5f; // a little brighter than the clouds; at twice that the streaks of rain were lost before it
 
         // Lamps in the open near the camera. Those in rooms are left out, because nothing here knows walls that close.
         private static void Lamps(Illumination gi, Vector3 eye, float sea)
@@ -169,7 +186,7 @@ namespace Photic
                 _lookAgain = Time.unscaledTime + 0.4f; _near.Clear();
                 foreach (var l in gi.Lamps.Near)
                 {
-                    if (l == null || !l.isActiveAndEnabled || l.transform.position.y < sea - 0.3f || RayLamps.Fill(l)) continue; var v = gi.Lamps.VerdictOf(l); if (v != null && (v.Is == RayLamps.Role.Doubled || v.Is == RayLamps.Role.Fake)) continue;
+                    if (l == null || !l.isActiveAndEnabled || l.transform.position.y < sea + Mathf.Min(0, Sea.Here) - 0.3f || RayLamps.Fill(l)) continue; var v = gi.Lamps.VerdictOf(l); if (v != null && (v.Is == RayLamps.Role.Doubled || v.Is == RayLamps.Role.Fake)) continue;
                     float far = (l.transform.position - eye).magnitude; if (far > 150 + l.range) continue; var sub = l.GetComponentInParent<SubRoot>(); if (sub != null && l.type == LightType.Point) continue; _near.Add(new KeyValuePair<float, Light>(far - l.range, l));
                 }
                 _near.Sort((a, b) => a.Key.CompareTo(b.Key));

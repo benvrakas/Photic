@@ -25,14 +25,15 @@ cbuffer Volume : register(b2)
     int4 vSiltWas;     // the same one step ago
     float4 vSiltStep;  // seconds; how much moving water lifts; seconds the dust stays up in caves and in the open
     float4 vSiltMore;  // strength of the whirls; time; strength of the large, slow eddies; how strong wisps and banks are, below 0; above 0: 1 + that, and the ground never runs out (only to measure what that saves)
-    float4 vMovers[48]; // what stirs up the water, three each: place, size; speed, how loose the ground is; dust thrown in; y of the first one's third: how much silt takes on the colour of the ground, 0 to 1
+    float4 vMovers[48]; // what stirs up the water, three each: place, size; speed, how loose the ground is; dust thrown in; the first one's third also has, each 0 to 1 or more: y how much silt takes on the colour of the ground, z billows, w fine detail; y, z, w of the thirds from the second mover on: bursts, see Burst()
     float4 vAsk[64]  ; // places whose light is asked for; w = 1 when used
     float4 vSiltLook;  // the most light silt may take per metre; behind the lamps in their list: how many that changed since the last frame, and how many as those were; how thick silt is, below 0 = the light does not forget
     int4 vSediment;    // lowest metre of the map of loose sediment; w = 1 when there is one
     int4 vFar, vFarWas; float4 vOther; // y of the last: how much the way down through the water colours sunlight in it, 1 = as in the game, 0 = only as much as the fog is thick; z, w: haze that thickens towards the edge of the loaded world, see Haze(); x: how much of the water of other regions one sees from here, 1 = all of it as it is, 0 = the water at the eye everywhere, as the original has it; vFar: lowest cell of the coarse silt around the box, now and one step ago; w = 1 when it holds something
     float4 vHull[3];     // from the world to the base or ship the eye is in
-    float4 vRooms;       // how many boxes of air it has, 0 = the eye is in none; share of light the air in them takes per metre; z: in the lava zones, how much of the light of lava, plants and lamps without a beam does not show in the water, 0 to 1
+    float4 vRooms;       // how many boxes of air it has, 0 = the eye is in none; share of light the air in them takes per metre; z: in the lava zones, how much of the light of lava, plants and lamps without a beam does not show in the water, 0 to 1; w: how many flooded boxes follow those of air, + share of light their murk takes per metre
     float4 vRoom[128];   // two each: lowest and highest corner, in the hull's own space (Rooms.cs)
+    uint4 vBare;         // x, y: one bit for each lamp, 1 = a light without a lamp (RayLamps.HasLamp); z: how strong the beams of those are, a float
 };
 static const uint kCube = 32;                 // cells along each side of a level. The three levels are stacked along z.
 
@@ -83,6 +84,7 @@ struct Water { float4 loss, scatter; float3 glow, down; float thick; }; // down:
 static const float Grains = 0.002; // what beams light up in a metre of clear water, on top of the game's own scatter: that is 0 in the Lost River, and a headlight had no beam there
 // Light lost, as in exp(-this), on the first d metres from the eye to the haze that hides where the loaded world ends: none up to vOther.z, then faster and faster. WaterGrid.hlsl goes on with it behind the grid.
 float Haze(float d) { d = max(d - vOther.z, 0); return vOther.w * d * d * d; }
+float HazeUp(float y) { return 1 - smoothstep(0.25, 0.5, y); } // y: how steeply the view goes up. None from 30 degrees on: there one looks out through the surface, and that ends nowhere
 // Rooms with air. Where a view passes through them, in metres from the eye: boxes that touch count as one, or the walls between them would hold water.
 static float2 dryWays[6]; static uint dryCount = 0;
 void FindDry(float3 dir)
@@ -98,6 +100,7 @@ void FindDry(float3 dir)
 }
 float DryIn(float from, float to) { float sum = 0; for (uint k = 0; k < dryCount; k++) sum += max(min(to, dryWays[k].y) - max(from, dryWays[k].x), 0); return min(sum, to - from); }
 bool InRoom(float3 p) { float3 q; for (uint a = 0; a < 3; a++) q[a] = dot(vHull[a], float4(p, 1)); for (uint i = 0; i < (uint)vRooms.x; i++) if (all(q > vRoom[i * 2].xyz) && all(q < vRoom[i * 2 + 1].xyz)) return true; return false; }
+bool InMurk(float3 p) { float3 q; for (uint a = 0; a < 3; a++) q[a] = dot(vHull[a], float4(p, 1)); uint first = (uint)vRooms.x; for (uint i = first; i < first + (uint)vRooms.w; i++) if (all(q > vRoom[i * 2].xyz) && all(q < vRoom[i * 2 + 1].xyz)) return true; return false; }
 // Light that a white grain would show at a place in a room, in units of surfaces.
 float3 RoomLight(float3 p, float4 lit, float sun) { return SunHas(p) * SunLeft(p) * sun * 0.35 + lit.rgb * 0.16; }
 Water WaterAt(float3 p)
@@ -169,6 +172,7 @@ void LightGrid(uint3 id : SV_DispatchThreadID, uint3 block : SV_GroupID)
     float4 a = known ? GridLightOld.Load(at) : 0, b = known ? GridTowardOld.Load(at) : 0;
     // A quarter of the points take their turn each frame, new ones always. While the light is steady, blocks the picture does not show take one turn in four: only the fog in view reads them.
     bool rests = ((uint)vAir.w & 8) && (block.x + block.y + block.z + (vGrid.w >> 2)) % 4 != 0 && !InView(vLight[level].xyz + ((block * 4 - uint3(0, 0, level * kCube)) + 2.0) * vLight[level].w, vLight[level].w * 3.5);
+    rests = rests || ((uint)vAir.w & 32) && (block.x + block.y + block.z + (vGrid.w >> 2)) % 2 != 0; // at half the rate every second block, in turns
     if (known && (rests || ((id.x & 1) + (id.y & 1) * 2 + id.z + vGrid.w) % 4 != 0)) { OutLight[id] = a; OutToward[id] = b; return; }
     uint s = Mix(id.x + Mix(id.y + Mix(id.z + Mix(vGrid.w))));
     float3 p = vLight[level].xyz + (c + 0.5) * vLight[level].w;
@@ -249,19 +253,53 @@ bool NoSilt() { return (vSilt.w & 3) != 1; }
 float Wisps() { return vSiltMore.w > 0 ? vSiltMore.w - 1 : -vSiltMore.w; }
 // Banks some metres across that drift by, 0 to 1.
 float Bank(float3 p) { float t = vSiltMore.y; return smoothstep(0.15, 0.85, Smoke(p * 0.45 + float3(t * 0.035, t * -0.012, t * 0.028) + 3)); }
-float PlainSilt(float3 p)
+// How the water flows there, and the silt in it.
+float4 SiltFlow(float3 p)
 {
     if (NoSilt()) return 0; float3 size = kSilt * kSiltCell, u = p - vSilt.xyz * kSiltCell, side = min(u, size - u); float edge = saturate(min(side.x, min(side.y, side.z)) * 0.5 - 0.3);
-    return ((edge < 1 ? FarSilt(p) * (1 - edge) : 0) + (edge > 0 ? Silt.SampleLevel(Linear, p / size, 0).w * edge : 0)) * abs(vSiltLook.w);
+    float4 s = edge > 0 ? Silt.SampleLevel(Linear, p / size, 0) * edge : 0; if (edge < 1) s.w += FarSilt(p) * (1 - edge); s.w *= abs(vSiltLook.w); return s;
 }
-float SiltAt(float3 p)
+float PlainSilt(float3 p) { return SiltFlow(p).w; }
+float Wisped(float3 p, float d)
 {
-    float d = PlainSilt(p); if (d < 0.002) return 0; float t = vSiltMore.y; float3 q = p * 1.5 + float3(t * 0.05, t * -0.03, t * 0.04);
+    if (d < 0.002) return 0; float t = vSiltMore.y; float3 q = p * 1.5 + float3(t * 0.05, t * -0.03, t * 0.04);
     d = vSiltLook.x * (1 - exp(-d / vSiltLook.x)); // however much there is, some metres of sight remain
     // Fine wisps, and banks some metres across that drift by. They come after that limit, or a full cloud would be one even grey.
     float s = Smoke(q) * 0.6 + Smoke(q * 2.6 + 11 - t * 0.06) * 0.4, much = Wisps();
     return d * lerp(1, saturate(s * 2.4 - 0.45) * 1.35, min(0.75 * much, 1)) * max(0, 1 + (Bank(p) * 1.2 - 0.6) * much);
 }
+// 1 where an animal has just struck the ground, for about a second. Five at most (CreatureDust.cs), each a line with a width at both ends, in the free places of three movers: its ends; the two widths and how strong. body: how thick it is by itself, for places beyond the moving water.
+float Burst(float3 p, out float body)
+{
+    float most = 0; body = 0; [loop] for (uint i = 5; i < 48; i += 9)
+    {
+        float3 more = vMovers[i + 6].yzw, a = vMovers[i].yzw, way = vMovers[i + 3].yzw - a; if (more.z <= 0) break; float k = saturate(dot(p - a, way) / max(dot(way, way), 1e-4));
+        float r = distance(p, a + way * k) / lerp(more.x, more.y, k); most = max(most, more.z * (1 - smoothstep(0.7, 1, r))); body = max(body, more.z * 3 * saturate(1 - r * 1.2));
+    }
+    return most;
+}
+float SiltAt(float3 p) { return Wisped(p, PlainSilt(p)); }
+// Round lumps, large and small.
+float Lumps(float3 p) { return (1 - abs(2 * Smoke(p * 0.75) - 1)) * 0.55 + (1 - abs(2 * Smoke(p * 1.9 + 7) - 1)) * 0.3 + (1 - abs(2 * Smoke(p * 4.7 + 3) - 1)) * 0.15; }
+// Silt as it is shown. While the water still shoots along, a cloud has a sharp, lumpy edge that is carried along by the flow; as it calms down, it turns into the soft one. Close to the eye, finer grain than the wisps.
+float SiltShown(float3 p, float dist)
+{
+    float body, burst = Burst(p, body) * saturate((dist - 1.2) / 1.5); float4 s = SiltFlow(p); if (burst > 0) { float3 u = p - vSilt.xyz * kSiltCell, side = min(u, kSilt * kSiltCell - u); s.w = max(s.w, body * (NoSilt() ? 1 : 1 - saturate(min(side.x, min(side.y, side.z)) * 0.5 - 0.3))); }
+    if (s.w < 0.002) return 0; float d = Wisped(p, s.w), t = vSiltMore.y, strong = vMovers[2].z, fresh = smoothstep(0.25, 1.5, length(s.xyz) * max(strong, 1)) * saturate(strong), near = saturate((9 - dist) / 6) * vMovers[2].w;
+    if (fresh > 0 || burst > 0)
+    {
+        // Two sets of lumps in turns: each rides along for 0.8 s and is swapped while the other one shows, so that none is ever drawn out into streaks.
+        float a = t / 0.8, b = a + 0.5, thick = abs(vSiltLook.w) / 1.2, full = vSiltLook.x * (1 - exp(-s.w / vSiltLook.x)), w = abs(2 * frac(a) - 1);
+        float n = lerp(Lumps(p - s.xyz * ((frac(a) - 0.5) * 0.8) + (int)floor(a) % 32 * 7), Lumps(p - s.xyz * ((frac(b) - 0.5) * 0.8) + (int)floor(b) % 32 * 7 + 3), w);
+        d = lerp(d, min(full * 0.55 + 0.3 * thick, vSiltLook.x) * smoothstep(0, 0.14, saturate(log2(full / thick) / 5.2 + 1) * 1.45 - 0.55 - (n * 1.05 - 0.55) * max(strong, 1)), fresh); // above 1: deeper folds, and they stay for longer
+        // A burst hides what is behind it: here alone the limit of sight does not count.
+        if (burst > 0) d = lerp(d, min(s.w * 2.5, 5) * smoothstep(0, 0.14, saturate(log2(s.w / thick) / 5.2 + 1) * 1.45 - 0.55 - (n * 1.05 - 0.55) * max(strong, 1) * 1.2), burst);
+    }
+    if (near > 0 && d > 0) d *= max(0, 1 + near * (clamp((Smoke(p * 5 + t * 0.1) * 0.55 + Smoke(p * 11 - t * 0.1) * 0.45) * 3.2 - 1, 0, 1.6) * 1.55 - 1));
+    return d;
+}
+// How much of the sun gets through the silt itself to a place in it, above 1 at its lit side. On the whole a cloud stays about as bright as without.
+float SiltSun(float3 p, float3 to, float dist) { return vMovers[2].z <= 0 ? 1 : lerp(1, 0.52 + exp(-0.72 * SiltShown(p + to * 0.45, max(dist, 9)) - 1.17 * PlainSilt(p + to * 1.2)), min(vMovers[2].z, 2)); }
 // What a cloud leaves of a beam on its way to a place inside it. Most of the light a grain throws goes on forward, so a beam reaches further than sight.
 float SiltBetween(float3 p, float3 dir, float dist, inout uint s)
 {
@@ -335,9 +373,9 @@ void LightFog(uint3 id : SV_DispatchThreadID, uint3 block : SV_GroupID, uint me 
 
     uint s = Mix(id.x + Mix(id.y + Mix(id.z + Mix(vGrid.w * 7919))));
     float3 p = CellAt(id + float3(Rand(s), Rand(s), Rand(s))), view = normalize(p - eye.xyz), light = 0;
-    float deep = max(0, sunFade.w - p.y); float4 seen = float4(1, 1, 0, 0), stain = 0;
-    for (uint w = 0; w < 4; w++) for (uint left = nearCloud[part * 4 + w]; left; left &= left - 1) { uint i = w * 32 + firstbitlow(left); stain += float4(vCloud[i * 3 + 2].rgb, 1) * CloudAt(i, p); }
-    float silt = SiltAt(p), dim = 1 / (1 + 2 * silt); if (silt > 0) stain += float4(SiltColor(p), 1) * silt;
+    float deep = max(0, sunFade.w - p.y); float4 seen = float4(1, 1, 0, 0), stain = 0; float silty = 0;
+    for (uint w = 0; w < 4; w++) for (uint left = nearCloud[part * 4 + w]; left; left &= left - 1) { uint i = w * 32 + firstbitlow(left); float c = CloudAt(i, p); stain += float4(vCloud[i * 3 + 2].rgb, 1) * c; silty += vCloud[i * 3 + 2].w * c; } silty = stain.a > 1e-4 ? saturate(silty / stain.a) : seenOld.w; // silty: how much of these clouds is silt, not smoke or blood
+    float silt = SiltAt(p), dim = 1 / (1 + 2 * silt);
     if ((on & 1) && any(vSun.rgb > 0)) seen.x = Clear(p, -SunTo(p), p.y > sunFade.w ? 200 : min(200, deep / max(-SunTo(p).y, 0.05) + 1)) ? 1 : 0; // above the water: in a room
 
     bool cone = false; // only beams light the grains of clear water (see AddUp): with the many plants and vents that shine all around, they filled the Lost River with haze
@@ -350,7 +388,9 @@ void LightFog(uint3 id : SV_DispatchThreadID, uint3 block : SV_GroupID, uint me 
             float3 d = LampAt(l, s) - p; float dd = dot(d, d);
             float k = LampFade(l, dd); if (k <= 0) continue;
             float dist = sqrt(dd); d /= max(dist, 1e-4);
-            if (l.outer > -1.5) k *= smoothstep(l.outer, l.inner, -dot(d, l.dir));
+            // Light that comes from nowhere must not show where it begins: no tip, no sharp edge, as if it fell from the ceiling.
+            bool bare = i < 64 && (vBare[i >> 5] >> (i & 31) & 1); if (bare) k *= asfloat(vBare.z) * smoothstep(0, 0.35 * abs(l.range), dist);
+            if (l.outer > -1.5) k *= smoothstep(l.outer, bare ? 1 : l.inner, -dot(d, l.dir));
             float3 c = l.color * k * Phase(dot(view, d)); float w = max(c.r, max(c.g, c.b));
             if (w <= 1e-7) continue;
             total += w;
@@ -388,7 +428,7 @@ void LightFog(uint3 id : SV_DispatchThreadID, uint3 block : SV_GroupID, uint me 
     light = Sane(light); stain = Sane(stain); float n = min(old.w + 1, most), k = 1 / n;
     light *= min(1, 64 / max(Bright(light), 1e-6));
     Lit[id] = float4(lerp(old.rgb, light, k), n);
-    Seen[id] = float4(lerp(seenOld.xyz, float3(seen.xy, beam), k), 0); Stain[id] = lerp(stainOld, stain, max(k, 0.3));
+    Seen[id] = float4(lerp(seenOld.xyz, float3(seen.xy, beam), k), lerp(seenOld.w, silty, max(k, 0.3))); Stain[id] = lerp(stainOld, stain, max(k, 0.3));
 }
 
 // The totals stand for the FAR side of a cell, so a pixel at depth d reads slice DepthSlice(d) - 0.5.
@@ -397,7 +437,7 @@ void LightFog(uint3 id : SV_DispatchThreadID, uint3 block : SV_GroupID, uint me 
 void AddUp(uint2 id : SV_DispatchThreadID)
 {
     float dusty = 0, lamps = 0; float3 through = 1, sum = 0, ray = ViewRay((id + 0.5) / vGrid.xy); Water home = (Water)0; if (vOther.x < 1) home = WaterAt(float3(eye.x, min(eye.y, sunFade.w - 1), eye.z));
-    float metre = length(ray), from = 0, aired = 0; ray /= metre; float3 straight_ = ray; // aired: metres of air in rooms up to here
+    float3 sumLate = 0, throughLate = 1; float metre = length(ray), from = 0, aired = 0; ray /= metre; float3 straight_ = ray; // aired: metres of air in rooms up to here
     float high = eye.y - sunFade.w, start = -1, skip = 0, cosSun = -dot(ray, sunWet.xyz), phase = Phase(cosSun);
     if (high > 0)
     {
@@ -407,7 +447,7 @@ void AddUp(uint2 id : SV_DispatchThreadID)
     FindDry(ray);
     for (uint z = 0; z < vGrid.z; z++)
     {
-        if ((uint)vAir.w & 16) { uint3 q = uint3(id, z); LightHere[q + uint3(0, 0, vGrid.z)] = float4(Lit[q].rgb * 0.16, Seen[q].x); } // for splashes and smoke (Effects.shader): light of lamps and glow in units of surfaces, share of the sun
+        if ((uint)vAir.w & 16) { uint3 q = uint3(id, z); LightHere[q + uint3(0, 0, vGrid.z)] = float4(Lit[q].rgb * 0.16 * sqrt(1 - vRooms.z), Seen[q].x); } // for splashes and smoke (Effects.shader): light of lamps and glow in units of surfaces, share of the sun
         uint3 at = uint3(id, z); float4 here = 0; float3 part = 0;
         float to = skip + SliceDepth(z + 1) * metre, middle = (from + to) * 0.5, air = dryCount > 0 ? DryIn(from, to) : 0, wet = to - from - air; // wet: metres of water in this slice
         float3 p = eye.xyz + ray * middle; float deep = sunFade.w - p.y;
@@ -415,19 +455,24 @@ void AddUp(uint2 id : SV_DispatchThreadID)
         {
             Water w = WaterAt(p); if (vOther.x < 1) { w.loss = lerp(home.loss, w.loss, vOther.x); w.scatter = lerp(home.scatter, w.scatter, vOther.x); w.glow = lerp(home.glow, w.glow, vOther.x); w.down = lerp(home.down, w.down, vOther.x); w.thick = lerp(home.thick, w.thick, vOther.x); } float4 lit = Lit[at], seen = Seen[at], stain = Stain[at];
             if (skip > 0) { float k = DepthSlice(middle / metre); at.z = min((uint)k, vGrid.z - 1); lit = k < vGrid.z ? Lit[at] : 0; seen = Seen[at]; stain = k < vGrid.z ? Stain[at] : 0; at.z = z; }
+            // Silt is worked out anew for every picture. Remembered like the rest, what shoots along at some metres a second was a blur.
+            float shown = wet > 0 ? SiltShown(p, middle) : 0, silty = seen.w * stain.a + shown; if (shown > 0) stain += float4(SiltColor(p), 1) * shown;
             float open = start >= 0 ? start : w.loss.w * vAmbient.w, foggy = max(0, from - aired + wet - open) - max(0, from - aired - open); // the clear zone begins at the pane too
             // Dust weighs in from the eye on, also where the water itself is still clear. taken: how much light goes in all; each: how that turns light per metre into light that arrives.
             float3 tone = stain.rgb / max(stain.a, 1e-5); float dust = stain.a * wet;
-            float haze = Haze(to) - Haze(from), room = air * vRooms.y; float3 k = max(w.loss.rgb, 1e-6), taken = k * foggy + dust * float3(0.93, 1, 1.12) + haze + room, left = exp(-taken), each = select(taken > 1e-4, (1 - left) / max(taken, 1e-4), 1 - taken * 0.5);
+            float room = air * vRooms.y, murk = vRooms.w >= 1 && wet > 0 && middle < 60 && InMurk(p) ? wet * frac(vRooms.w) : 0; float3 k = max(w.loss.rgb, 1e-6), taken = k * foggy + dust * float3(0.93, 1, 1.12) + room + murk, own = w.scatter.rgb / k + 1e-4; own /= max(own.r, max(own.g, own.b)); // own: the colour of this water. What floats in a flooded room has it too
+            float3 left = exp(-taken), each = select(taken > 1e-4, (1 - left) / max(taken, 1e-4), 1 - taken * 0.5);
             // The sun without the waves' beams: a cell is 16 pixels wide, so beams made here looked like blocks. They are added per pixel.
             // The game's fog starts far from the eye, so a view upwards shows light from higher, brighter water than fog that starts at the eye. Each place gets the light of the depth where the game's water has thrown as much
             // light at the eye as ours has up to there: water without an end then has the game's colour in every direction, however thick it is.
             float seenAt = start >= 0 ? deep : lerp(deep, max(sunFade.w - eye.y - ray.y * (w.loss.w + w.thick * max(middle - aired - open, 0)), 0), saturate(vOther.y));
             float3 fall = max(w.down, 1e-6) * vAir.z / max(-sunWet.y, 0.0001), dim = w.scatter.w * phase * exp(-fall * seenAt), straight = vSun.rgb * (vSun.w * sunWet.w) * seen.x * dim, sun = straight + vAmbient.rgb * seen.y * dim;
             // The game's strengths for light in water are many times those for light on things (its sun counts 70 times), because clean water scatters so little. Dust is ground that floats: at most about half as bright as the sand below.
-            float3 grit = dust > 0 ? SunHas(p) * SunLeft(p) * seen.x * 0.35 + lit.rgb * 0.16 : 0;
+            float self = shown > 0 ? lerp(1, SiltSun(p, -SunTo(p), middle), shown / stain.a) : 1; if (shown > 0) { float body; self *= 1 + 0.5 * Burst(p, body); } float3 grit = dust > 0 ? SunHas(p) * SunLeft(p) * seen.x * (0.35 * self) + lit.rgb * 0.16 : 0;
+            // Silt also gets the even light of the open water around it, as the ground does. By the sun alone, white sand gave brown clouds in deep water.
+            if (dust > 0 && silty > 1e-4 && deep > 0) grit += Biome(float3(0, 1, 0), 8) * (seen.y * 0.5 * min(self, 1.3) * silty / stain.a);
             part = through * w.scatter.rgb * straight * foggy * each;
-            sum += through * ((w.scatter.rgb * sun + w.glow) * (foggy + haze / k) + tone * dust * grit + (room > 0 ? RoomLight(p, lit, seen.x) * room : 0)) * each; // the haze has the colour of water that never ends
+            sum += through * ((w.scatter.rgb * sun + w.glow) * foggy + tone * dust * grit + (room + murk > 0 ? RoomLight(p, lit, seen.x) * (room + murk * own) : 0)) * each;
             if (middle < 40)
             {
                 sun = (vSun.rgb * (vSun.w * sunWet.w) * seen.x * Beams(p, ripple.w, 0.25) + vAmbient.rgb * seen.y) * w.scatter.w * phase * exp(-fall * deep); // for things at this place: the light of their own depth
@@ -439,13 +484,25 @@ void AddUp(uint2 id : SV_DispatchThreadID)
             // That light pays for the water in the clear zone all the same: in thick water it piled up in front of the eye and washed out the picture.
             float3 near = start < 0 ? exp(-k * min(max(middle - aired, 0), open)) : 1;
             // The water of some places scatters next to nothing, such as the Lost River's, so lamps also meet fine grains that are the same everywhere.
-            float cones = saturate(seen.z / max(Bright(lit.rgb), 1e-6)); float3 more = through * (w.scatter.rgb + Grains * cones) * lit.rgb * (start >= 0 ? foggy : wet) * each * near; more *= 1 - vRooms.z * (1 - cones); /* TRIAL(T-94) */ sum += more; lamps += Bright(more) * cones;
+            float cones = saturate(seen.z / max(Bright(lit.rgb), 1e-6)); float3 more = through * (w.scatter.rgb + Grains * cones) * lit.rgb * (start >= 0 ? foggy : wet) * each * near; more *= 1 - vRooms.z * (1 - cones); sum += more; lamps += Bright(more) * cones;
             through *= left; dusty += dust;
         }
         from = to; aired += air;
         if (skip == 0) LightHere[at] = here;
         SumLight[at] = float4(sum, lamps); /* the last: how bright the part from beams of lamps is */ SumThrough[at] = float4(through, dusty); // the last: what dust alone took, as in "taken"
         SumLight[at + uint3(0, 0, vGrid.z)] = float4(part, 1);
+        if (z + 5 == vGrid.z) { sumLate = sum; throughLate = through; }
+    }
+    // TRIAL(T-139): the haze at the end of the loaded world. What stands there fades into what the same view shows where nothing stands: all the light of the water, also of that behind, which goes on as in At() of WaterGrid.hlsl.
+    // Lit like the water at its own place, it hung there as a layer of its own: with the shadow of one big animal as a dark pillar, and bright blue where other water begins.
+    if (skip == 0 && vOther.w > 0 && HazeUp(ray.y) > 0)
+    {
+        float4 open = float4(sum + (max(sum - sumLate, 0) + 0.01 * sum) / (max(throughLate - through, 0) + 0.01 * (1 - through) + 0.005) * through, lamps); float out_ = ray.y > 0 ? -high / ray.y : 1e6; // up to where the view leaves the water
+        for (uint z = (uint)clamp(DepthSlice(vOther.z / metre) - 1, 0, vGrid.z); z < vGrid.z; z++)
+        {
+            uint3 at = uint3(id, z); float seen = exp(-Haze(min(SliceDepth(z + 1) * metre, out_)) * HazeUp(ray.y));
+            SumLight[at] = lerp(open, SumLight[at], seen); SumThrough[at] *= float4(seen.xxx, 1); at.z += vGrid.z; SumLight[at] *= float4(seen.xxx, 1);
+        }
     }
     if (skip > 0) for (uint z = 0; z < vGrid.z; z++)                            // dust stays where it is in the grid
     {
@@ -485,7 +542,7 @@ void Fit(uint2 id : SV_DispatchThreadID)
     }
     float metres = exact - open;
     float3 at = float3(uv, (DepthSlice(exact * forward) - 0.5) / vGrid.z);
-    float3 t = clamp(SumThroughIn.SampleLevel(Edge, at, 0).rgb, 1e-4, 0.9999), l = SumLightIn.SampleLevel(Edge, float3(at.xy, min(at.z, 1 - 0.5 / vGrid.z) * 0.5), 0).rgb, k = -log(t) / metres;
+    float3 t = clamp(SumThroughIn.SampleLevel(Edge, at, 0).rgb, 1e-4, 0.9999), k = -log(t) / metres; float4 l = SumLightIn.SampleLevel(Edge, float3(at.xy, min(at.z, 1 - 0.5 / vGrid.z) * 0.5), 0);
     FitLoss[id] = float4(k, open);
-    FitGlow[id] = float4(l * k / (1 - t), 1);
+    FitGlow[id] = float4(l.rgb * k / (1 - t), 1 - saturate(l.a / max(Bright(l.rgb), 1e-6))); // a: the share that does not come from beams of lamps
 }

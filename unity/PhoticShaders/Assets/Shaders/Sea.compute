@@ -73,11 +73,12 @@ void Finish(uint3 id : SV_DispatchThreadID)
 // How high the water stands above the still sea at some places, for the camera, the player and things that float. Waves also push water sideways, so the
 // point that ends up at a place is looked for in a few steps.
 Texture2DArray<float4> _ShiftIn; SamplerState trilinearRepeatSampler; StructuredBuffer<float4> _Asked; RWStructuredBuffer<float4> _Heights; // place, metres over which to average; height, slope both ways
+#include "Calm.hlsl"
 float3 ShiftAt(float2 at, float wide)
 {
     float3 sum = 0;
     [unroll] for (int i = 0; i < 4; i++) sum += _ShiftIn.SampleLevel(trilinearRepeatSampler, float3(at / _Sizes[i], i), max(0, log2(wide * 256 / _Sizes[i]) + 0.5)).xyz;
-    return sum;
+    return sum * (1 - Enclosed(at));
 }
 float HeightAt(float2 at, float wide) { float2 q = at; [unroll] for (int i = 0; i < 5; i++) q = at - ShiftAt(q, wide).xz; return ShiftAt(q, wide).y; }
 [numthreads(32, 1, 1)]

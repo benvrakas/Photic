@@ -57,11 +57,12 @@ namespace Photic
 
         /// Fills in what the card needs for the next frame's fog. The result belongs to the camera of this frame. False when there is nothing to do.
         /// Call Packed once the plugin has it.
+        private const float BareBeams = 0.4f; // TRIAL(T-137): how strong the beam of a light without a lamp is, against that of a lamp
         private float _nextLava, _lava; private bool _nearLava;
         internal bool Pack(Vector3 eye, ref NativeRays.Frame f)
         {
             Rooms.Water(On && Settings.RoomsOn.On); if (!On) { Restart(); return false; }
-            Rooms.Learn(eye, Map); Map.Update(eye);
+            Map.Update(eye);
             var biomes = WaterBiomeManager.main; var water = biomes != null ? biomes.GetComponent<WaterscapeVolume>() : null;
             if (!Map.Ready || water == null) return false;
             // One set of textures for each resolution. They are kept, because materials that are out of use at the moment may still point to them, and an empty slot crashes the driver.
@@ -76,14 +77,15 @@ namespace Photic
             v.Depth = new Vector4(Near, Far, Wider, _packed > 0 && f.PrevEye.w > 0 ? 1 : 0);
             float air = Mathf.Lerp(1, water.aboveWaterDensityScale, (eye.y - water.aboveWaterMinHeight) / (water.aboveWaterMaxHeight - water.aboveWaterMinHeight));
             v.Fog = new Vector4(LampStrength * Settings.FogLamps, GlowStrength * Settings.FogGlow, water.scatteringPhase, air);
-            // TRIAL(T-94): lava lights the water of its zones so far that everything there drowned in one bright veil (KI-90); the original has none. Changes over two seconds, so that a border is not seen.
+            var lamps = Illumination.Main.Lamps; at->Bare[0] = lamps.Bare0; at->Bare[1] = lamps.Bare1; *(float*)(at->Bare + 2) = BareBeams * Settings.FogBare;
+            // Lava lights the water of its zones so far that everything there drowned in one bright veil (KI-90); the original has none. Changes over two seconds, so that a border is not seen.
             if (Time.unscaledTime >= _nextLava) { _nextLava = Time.unscaledTime + 0.5f; _nearLava = RegionFog.IsLava(Map.NameHere(eye)); }
             _lava = Mathf.MoveTowards(_lava, _nearLava ? 1 : 0, Time.unscaledDeltaTime * 0.5f); at->Rooms[14] = _lava * (1 - Settings.LavaAir);
             float night = Illumination.Main.Lamps.Night;
             Vector4 even = Shader.GetGlobalVector(ShaderPropertyID._UweTopAmbientColor); even *= Settings.Now(Settings.FogLight, night); even.w = ClearZone * Settings.ClearZone; v.Ambient = even;
-            Vector4 sun = Shader.GetGlobalVector(ShaderPropertyID._UweFogLightColor); sun.w *= Settings.Now(Settings.FogSun, night) * Settings.Sun * Illumination.Main.Lamps.LowSun; float plain = sun.x * 0.2126f + sun.y * 0.7152f + sun.z * 0.0722f; sun = Vector4.Lerp(new Vector4(plain, plain, plain, sun.w), sun, Settings.WarmWater); v.Sun = sun;
+            Vector4 sun = Shader.GetGlobalVector(ShaderPropertyID._UweFogLightColor); sun.w *= Settings.Now(Settings.FogSun, night) * Settings.Sun; float plain = sun.x * 0.2126f + sun.y * 0.7152f + sun.z * 0.0722f; sun = Vector4.Lerp(new Vector4(plain, plain, plain, sun.w), sun, Settings.WarmWater); v.Sun = sun;
             v.Tune = new Vector4(LightChange.Short(Settings.MemoryFog, 4), LightChange.Short(Settings.MemoryGrid, 4), Settings.Scatter, Settings.OwnGlow);
-            v.Air = new Vector4(water.aboveWaterStartDistance, Density * Settings.Density * Settings.NormalThickness, water.sunAttenuation * Settings.SunDepth, (int)With | (LightChange.Short(Settings.MemoryFog, 4) >= Settings.MemoryFog - 0.01f ? 8 : 0) | (EffectLight.Wanted ? 16 : 0)); // 8: the light is steady, so the light grid may rest where the picture does not show it
+            v.Air = new Vector4(water.aboveWaterStartDistance, Density * Settings.Density * Settings.NormalThickness, water.sunAttenuation * Settings.SunDepth, (int)With | (LightChange.Short(Settings.MemoryFog, 4) >= Settings.MemoryFog - 0.01f ? 8 : 0) | (EffectLight.Wanted ? 16 : 0) | (Settings.WaterRate.On ? 32 : 0)); // 8: the light is steady, so the light grid may rest where the picture does not show it
             for (int i = 0; i < 3; i++)
             {
                 var l = Map.Grids[i];
@@ -98,7 +100,7 @@ namespace Photic
                 if (l.Fresh) { _hold[i] = GCHandle.Alloc(l.Data, GCHandleType.Pinned); water3[i] = _hold[i].AddrOfPinnedObject(); l.Fresh = false; }
             }
             v.Fit = new Vector4(FitSize, FitAt, 0, KickedUp.Fill(at->Clouds));
-            v.SumLight = _sumLightPtr; v.SumThrough = _sumThroughPtr; v.FitLoss = _fitLossPtr; v.FitGlow = _fitGlowPtr; v.LightHere = _lightHerePtr; v.PointsOut = EffectLight.AnswerPtr; Silt.Fill(ref v, eye); Rooms.Fill(ref v, eye); EffectLight.Fill(ref v); _haze = Haze; Shader.SetGlobalVector("_FarHaze", _haze); v.Other = new Vector4(Settings.OtherWater, Settings.DeepColor, _haze.x, _haze.y);
+            v.SumLight = _sumLightPtr; v.SumThrough = _sumThroughPtr; v.FitLoss = _fitLossPtr; v.FitGlow = _fitGlowPtr; v.LightHere = _lightHerePtr; v.PointsOut = EffectLight.AnswerPtr; Silt.Fill(ref v, eye); Rooms.Fill(ref v, eye); EffectLight.Fill(ref v); _haze = Haze(eye); Shader.SetGlobalVector("_FarHaze", _haze); v.Other = new Vector4(Settings.OtherWater, Settings.DeepColor, _haze.x, _haze.y);
             f.Volume = _params;
             _packed++;
             return true;
@@ -126,7 +128,7 @@ namespace Photic
         internal void Aim(Vector3 eye, Vector3 corner, Vector3 right, Vector3 down, Vector3 lastEye, Vector4 x, Vector4 y, Vector4 z, Vector4 nowX, Vector4 nowY, Vector4 nowZ)
         {
             _working = _packed > 1 && _sumLight != null;
-            Floats.Tick(Working && Illumination.Main.Show != Illumination.View.Off, eye); NearFog.Tick(Working && SeeThrough && Illumination.Main.Show != Illumination.View.Off, eye, Ocean.GetOceanLevel() - eye.y, _fitLoss, _fitGlow); Plumes.Tick(Working && Illumination.Main.Show != Illumination.View.Off, eye);
+            Floats.Tick(Working && Illumination.Main.Show != Illumination.View.Off, eye); NearFog.Tick(Working && SeeThrough && Illumination.Main.Show != Illumination.View.Off, eye, Sea.Above(eye), _fitLoss, _fitGlow); Plumes.Tick(Working && Illumination.Main.Show != Illumination.View.Off, eye);
             _aim = new Aimed { Eye = eye, Depth = new Vector4(Near, Far, Deep, Wider), Move = eye - lastEye, X = nowX, Y = nowY, Z = nowZ, LastX = x, LastY = y, LastZ = z };
             EffectLight.Tick(Working && Illumination.Main.Show != Illumination.View.Off, this); if (!_working) return;
             _material.SetTexture("_SumLight", _sumLight); _material.SetTexture("_SumThrough", _sumThrough);
@@ -136,7 +138,12 @@ namespace Photic
         }
 
         /// The haze that hides where the loaded world ends: the distance at which it starts, and how fast it thickens. At strength 1 it lets a fiftieth through at the edge, on top of what the water takes.
-        private static Vector4 Haze { get { float edge = ViewDistance.Edge, from = edge * Settings.FarHazeFrom; return Settings.FarHaze > 0 ? new Vector4(from, 4 * Settings.FarHaze / Mathf.Pow(edge - from, 3), 0, 0) : Vector4.zero; } }
+        /// Only for an eye under water: from above, the far sea would lose its depth. It comes in over the first metres down, or it would jump with every wave.
+        private static Vector4 Haze(Vector3 eye)
+        {
+            float edge = ViewDistance.Edge, wide = Mathf.Clamp(Settings.FarHazeFrom, 1, edge), full = Settings.FarHaze * Mathf.SmoothStep(0, 1, Sea.Above(eye) / 3);
+            return full > 0 ? new Vector4(edge - wide, 4 * full / (wide * wide * wide), 0, 0) : Vector4.zero;
+        }
         private Vector4 _haze;
         /// For other shaders that want to look up our fog with WaterGrid.hlsl. False when there is none.
         private bool _beaming; private RenderTexture _beams, _beamsBy; // sunbeams of this frame, at half size: up to what is seen, and by distance. The sea is drawn after the fog and needs them too

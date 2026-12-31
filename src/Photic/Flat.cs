@@ -11,11 +11,13 @@ namespace Photic
 {
     /// The game's small flat pictures (splashes, spray, drips, lumps of air) drawn anew. The game's particle systems go on running untouched: they say where, when, how large, which tint and for how long. Only what is drawn for each of their particles is ours:
     /// torn water, mist and swarms of bubbles by Flat.hlsl, single flying drops by FlatDrops.shader. What a picture stands for is decided by the effect it is used in and by its material, not by the picture.
-    /// Our own pictures are in photic.pictures beside the mod, made by tools/effect-pictures. They are loaded when this is switched on for the first time.
+    /// Our own pictures are in photic.pictures beside the mod, made by tools/effect-pictures, a download of its own. They are loaded when this is switched on for the first time. Without the file, what needs no picture is still ours (flying drops, sparks, water on the mask).
     public static class Flat
     {
+        /// The format of photic.pictures, written into it by pack.py, which reads this line. One more whenever an older file would be drawn wrongly or lacks something: the menu then asks for a new one.
+        public const int FileVersion = 2; public const string FileName = "photic.pictures", Mark = "PHPICS"; // 1 had no number
         private enum Draw { Water = 1, Mist = 2, Swarm = 3, Ink = 4, Fire = 5, Glint = 6, Spark = 7, Sparks = 8, Flake = 9, Grains = 10, Shard = 11, Leaf = 12, Drops = 99 }
-        private class Way { public Draw As; public string Series; public float Rounds = 1, Body, Cover = 1, Bubble, Many; public bool Round, Drops; }
+        private class Way { public Draw As; public string Series; public float Rounds = 1, Body, Cover = 1 /* above 1: denser; below 0: goes with Splash Strength */, Bubble, Many; public bool Round, Drops; }
         private class Taken { public ParticleSystem System; public ParticleSystemRenderer On; public Way As; public List<ParticleSystemVertexStream> Was; public string Name; public Material Theirs, Instead; }
         private struct Series { public string Array; public int First, Frames; public float Widest; }
         [StructLayout(LayoutKind.Sequential)] private struct Splash { public Vector3 At; public float Size; public Vector3 Go; public float Age, Life, Seed, Water, Cover; }
@@ -27,13 +29,12 @@ namespace Photic
         private static readonly Splash[] _splashes = new Splash[MostSplashes]; private static ParticleSystem.Particle[] _read = new ParticleSystem.Particle[256]; private static int _count; private static ComputeBuffer _buffer; private static Material _drops; private static MaterialPropertyBlock _block;
         private static bool _on; private static float _next;
 
-        // TRIAL(T-92): smoke, fire, ink and blood. Seen outside the game only; until flat-effects:blood,fire,... has shown them in it, only that test takes them.
-        public static bool SmokeToo;
-        // TRIAL(T-93): sparks, glints, flakes, grains and shards, in the same way.
-        public static bool BitsToo;
+        // TRIAL(T-92, T-93): an effect keeps the game's pictures until flat-effects has shown ours beside them in the game, at least as good. Those that have passed are in Proven; the test switches this on to see the others.
+        public static bool Unproven;
+        private static readonly string[] Proven = { "Generic", "KnifeHit_Organic", "LifePodFireFX", "SeamothExplode", "FireExtinguisherShoot", "GoUnderWaterBubbles" };
         /// Whether materials get Flat.shader in place of Effects.shader now.
         internal static bool On => _on;
-        public static string State => $"{(_on ? "on" : _failed != null ? "off: " + _failed : _state == 0 ? "off" : _state < 3 ? "loading" : "off, loaded")}, {_taken.Count} systems drawn anew, {_count} splashes with drops, pictures {_bytes / 1e6f:0.0} MB";
+        public static string State => $"{(_on && _state != 3 ? "on without pictures" : _on ? "on" : _failed != null ? "off: " + _failed : _state == 0 ? "off" : _state < 3 ? "loading" : "off, loaded")}, {_taken.Count} systems drawn anew, {_count} splashes with drops, pictures {_bytes / 1e6f:0.0} MB";
         /// For tests: how a system is drawn, "" when it stays as it is.
         public static string Kind(ParticleSystemRenderer r) => _taken.TryGetValue(r.GetInstanceID(), out var t) ? t.As.As + (t.As.Drops ? "+Drops" : "") : "";
 
@@ -65,27 +66,28 @@ namespace Photic
         {
             bool Is(string start) => m.StartsWith(start, StringComparison.Ordinal); bool In(string s) => path.IndexOf(s, StringComparison.Ordinal) >= 0; bool mesh = r.renderMode == ParticleSystemRenderMode.Mesh;
             float Rounds() => Mathf.Clamp(life / (2.2f * Mathf.Sqrt(Mathf.Max(size, 0.2f))), 0.2f, 3); // large billows turn over slowly
-            if (mesh || r.renderMode == ParticleSystemRenderMode.HorizontalBillboard) return null;
+            if (mesh || r.renderMode == ParticleSystemRenderMode.HorizontalBillboard || !Unproven && !Array.Exists(Proven, In)) return null;
             // Water in the air, or falling into the sea
             if (In("SurfaceSplash") || In("WaterImpact") || In("WaterLeakSpray_Base") || In("xCyclopsFlood_"))
             {
                 bool below = r.name.StartsWith("xUnderwater", StringComparison.Ordinal);
                 if (Is("waterDrips")) return new Way { As = Draw.Drops };
-                if (Is("smoke") || below) return new Way { As = Draw.Mist, Series = "puff", Round = true, Rounds = Rounds(), Cover = below ? 0.8f : 0.16f }; // spray hanging in the air; the cloud of air below
-                if (Is("waterSpray") || Is("waterFoam")) return size > 1.8f ? new Way { As = Draw.Water, Series = "spray-lump", Body = 0.35f, Cover = 0.6f } : new Way { As = Draw.Mist, Series = "puff-2", Round = true, Rounds = Rounds(), Cover = 0.14f };
-                if (Is("splash_") || Is("waterBlob")) return size > 1.8f ? new Way { As = Draw.Water, Series = Is("splash_03") ? "spray-tongue" : "spray-lump", Body = 0.55f, Drops = true } // thrown that far, water is torn into white strands and drops; one clear sheet as large as a house does not exist
-                    : new Way { As = Draw.Water, Series = Is("splash_03") || Is("splash_05") ? "water-tongue" : Is("waterBlob") ? "water-lump-2" : "water-lump" };
+                if (below && Is("waterFoam")) return new Way { As = Draw.Swarm, Bubble = 0.03f }; // the air that is taken down: bubbles, in a thin haze of those too small to see
+                if (Is("smoke") || below) return new Way { As = Draw.Mist, Series = "puff", Round = true, Rounds = Rounds(), Cover = below ? -0.3f : -0.16f }; // spray hanging in the air; the haze below
+                if (Is("waterSpray") || Is("waterFoam")) return size > 1.8f ? new Way { As = Draw.Water, Series = "spray-lump-2", Body = 0.9f, Cover = 0.6f } : new Way { As = Draw.Mist, Series = "puff-2", Round = true, Rounds = Rounds(), Cover = -0.14f };
+                if (Is("splash_") || Is("waterBlob")) return size > 1.8f && !In("WaterLeak") ? new Way { As = Draw.Water, Series = Is("splash_03") ? "spray-tongue" : Is("splash_02") ? "spray-lump-2" : "spray-lump", Body = 1, Cover = 0.7f, Drops = true } // thrown that far, water is torn into white strands and drops; one clear sheet as large as a house does not exist
+                    : new Way { As = Draw.Water, Series = Is("splash_03") || Is("splash_05") ? "spray-tongue" : Is("waterBlob") ? "spray-lump" : "spray-lump-2", Rounds = 0.8f, Body = 1, Cover = In("WaterLeak") ? 0.5f : 0.75f, Drops = !In("WaterLeak") }; // so little water is gone before all of it has broken into drops
                 return null;
             }
             // The leak in a base, in flooded rooms: air torn along by the jet
-            if (In("xFloodSpray")) return m.IndexOf("overFlood", StringComparison.Ordinal) >= 0 ? new Way { As = Draw.Drops } : Is("waterBlob") ? new Way { As = Draw.Swarm, Bubble = 0.018f } : Is("smoke") ? new Way { As = Draw.Mist, Series = "puff", Round = true, Rounds = Rounds(), Cover = 0.6f } : null;
+            if (In("xFloodSpray")) return m.IndexOf("overFlood", StringComparison.Ordinal) >= 0 ? new Way { As = Draw.Drops } : Is("waterBlob") ? new Way { As = Draw.Swarm, Bubble = 0.018f } : Is("smoke") ? new Way { As = Draw.Mist, Series = "puff", Round = true, Rounds = Rounds(), Cover = -0.6f } : null;
             // Air taken along under the water by hands and by a dive, and lumps in a diver's breath. Single bubbles belong to Floating.cs.
-            if (In("UnderWaterSplash_Hand") || In("GoUnderWaterBubbles") || In("CameraBubbles")) return Is("waterBlob") || Is("waterDrips") ? new Way { As = Draw.Swarm, Bubble = size < 0.5f ? 0.012f : 0.022f } : Is("ink") || Is("smoke") ? new Way { As = Draw.Mist, Series = "puff-2", Round = true, Rounds = Rounds(), Cover = 0.5f } : null;
+            if (In("UnderWaterSplash_Hand") || In("GoUnderWaterBubbles") || In("CameraBubbles")) return Is("waterBlob") || Is("waterDrips") ? new Way { As = Draw.Swarm, Bubble = size < 0.5f ? 0.014f : 0.03f, Cover = In("GoUnderWaterBubbles") ? 1.3f : 2.2f, Body = In("GoUnderWaterBubbles") ? 0 : 0.3f } : Is("ink") || Is("smoke") ? new Way { As = Draw.Mist, Series = "puff-2", Round = true, Rounds = Rounds(), Cover = In("GoUnderWaterBubbles") ? -0.2f : -0.5f } : null;
             if (Array.Exists(Dust, In)) return null;
             // Air in the water: trails, vents, geysers, flares, tools
-            if (BitsToo && (Is("waterBlob") || Is("waterDrips_02")) && !In("Filtration") && !In("Coffee") && !In("Oil") && !In("Lava") && !In("Turbulen") && !In("Hail") && !In("SeaDragon") && !In("Warp"))
+            if ((Is("waterBlob") || Is("waterDrips_02")) && !In("Filtration") && !In("Coffee") && !In("Oil") && !In("Lava") && !In("Turbulen") && !In("Hail") && !In("SeaDragon") && !In("Warp"))
                 return In("Bleeder") ? new Way { As = Draw.Ink, Series = "ink" } : new Way { As = Draw.Swarm, Bubble = Mathf.Clamp(size * 0.016f, 0.012f, 0.15f), Cover = 0.7f };
-            if (BitsToo && !In("Precursor") && !In("Terminal") && m.IndexOf("NoFog", StringComparison.Ordinal) < 0)
+            if (!In("Precursor") && !In("Terminal") && m.IndexOf("NoFog", StringComparison.Ordinal) < 0)
             {
                 bool drawnOut = r.renderMode == ParticleSystemRenderMode.Stretch;
                 if (Is("flare_04") || Is("flare_06")) return drawnOut ? new Way { As = Draw.Spark } : new Way { As = Draw.Glint };
@@ -95,17 +97,18 @@ namespace Photic
                 if (Is("sand_01") || Is("sand_pic")) return new Way { As = Draw.Grains, Many = 110, Bubble = 0.9f };
                 if (Is("glass_frags")) return new Way { As = Draw.Shard }; if (Is("vegetation_01")) return new Way { As = Draw.Leaf };
             }
-            if (!SmokeToo) return null; bool add = m.IndexOf("_add", StringComparison.Ordinal) >= 0, hit = In("Death") || In("Hit") || In("Blade") || In("Drill") || m.IndexOf("blood", StringComparison.Ordinal) >= 0;
+            bool add = m.IndexOf("_add", StringComparison.Ordinal) >= 0, hit = In("Death") || In("Hit") && !In("Sand") || In("Blade") || In("Drill") || m.IndexOf("blood", StringComparison.Ordinal) >= 0;
             if (m.IndexOf("BackgroundNoFog", StringComparison.Ordinal) >= 0 || In("Lava") || In("Warp") || In("SeaGlide")) return null; // far sky; fumes that glow; the diver's trail
             // Fire: tongues that are drawn out as they rise, and balls of burning gas
             bool blast = In("xplo") || In("CrashedShip") || In("Impact"); if (Is("fireFlame") || (Is("fireCurl") || Is("fireBall")) && !blast) return new Way { As = Draw.Fire, Series = "flame", Round = true, Rounds = Mathf.Max(0.3f, life) };
-            if (Is("fireCurl") || Is("fireBall")) return new Way { As = Draw.Fire, Series = "fireball", Body = 0.8f };
+            if (Is("fireCurl") || Is("fireBall")) return new Way { As = Draw.Fire, Series = "fireball", Body = 0.7f };
             // Blood, sap and ink: threads in the water. Thrown out by a hit, they begin as a ragged cloud.
             if (Is("ink_") || Is("splash_02") && hit) return new Way { As = Draw.Ink, Series = "ink" };
             // Dust and smoke that a blow throws up, once from beginning to end
-            if (Is("smoke_impact")) return new Way { As = Draw.Mist, Series = "burst", Cover = 0.9f };
+            float dark = hit || In("SeamothExplode") || In("LifePod") || In("Extinguisher") ? 0 : In("ThermalVent") ? 0.6f : blast ? 0.65f : 0.55f; // ours are white, as fine powder is; the tints of the game are made for grey pictures
+            if (Is("smoke_impact")) return new Way { As = Draw.Mist, Series = "burst", Cover = In("ThermalVent") ? 2.4f : 1.6f, Body = dark };
             // Everything that billows on
-            if (Is("smoke_") || Is("cloud_01")) return new Way { As = Draw.Mist, Series = hit || (r.name.Length & 1) == 1 ? "puff-2" : "puff", Round = true, Rounds = Rounds(), Cover = hit ? 0.5f : 0.85f }; // what a hit throws out is a haze around the threads
+            if (Is("smoke_") || Is("cloud_01")) return new Way { As = Draw.Mist, Series = hit || (r.name.Length & 1) == 1 ? "puff-2" : "puff", Round = true, Rounds = Rounds(), Cover = hit ? 0.5f : blast ? 1.8f : In("ThermalVent") ? 1.4f : In("Welder") ? 0.2f : 0.85f, Body = dark }; // what a hit throws out is a haze around the threads
             return null;
         }
         private static void Take(ParticleSystemRenderer r)
@@ -133,13 +136,13 @@ namespace Photic
         /// Before EffectLight gives materials their shader. True when that shader is another one than before.
         internal static bool Tick(bool on)
         {
-            on &= Settings.FlatOn.On; if (on && _state != 3) Load(); on &= _state == 3; if (!on) { bool was = _on; PutBack(); return was; }
-            bool begin = !_on; _on = true; if (_block == null) _block = new MaterialPropertyBlock(); foreach (var a in _arrays) Shader.SetGlobalTexture(a.Key, a.Value); Shader.SetGlobalVector("_FlStrong", new Vector4(Settings.FlatWater, 1, 1, 1)); return begin;
+            on &= Settings.FlatOn.On; if (on && _state >= 0 && _state < 3 && (_state > 0 || ExtraFiles.Effects == ExtraFiles.Pictures.Ready)) { Load(); on = _state == 3 || _state < 0; } if (!on) { bool was = _on; PutBack(); return was; }
+            bool begin = !_on; _on = true; if (_block == null) _block = new MaterialPropertyBlock(); if (_state != 3 && _arrays.Count == 0) foreach (string slot in Slots.Values) _arrays[slot] = new Texture2DArray(1, 1, 1, TextureFormat.RGBA32, false, true) { hideFlags = HideFlags.HideAndDontSave }; foreach (var a in _arrays) Shader.SetGlobalTexture(a.Key, a.Value); /* the shader wants something in each slot */ Shader.SetGlobalVector("_FlStrong", new Vector4(Settings.FlatWater, Settings.FlatSmoke, Settings.FlatBits, 1)); return begin;
         }
         /// After it: which systems are drawn anew, and the drops.
         internal static void Follow(Camera cam)
         {
-            if (!_on) return; float now = Time.unscaledTime; if (now >= _next || now < _next - 1) { _next = now + 0.25f; if (_met.Count > 4000) { _met.Clear(); _met.UnionWith(_taken.Keys); } foreach (var r in Particles.All) Take(r); }
+            if (!_on) return; MaskWater.Follow(cam); float now = Time.unscaledTime; if (now >= _next || now < _next - 1) { _next = now + 0.25f; if (_met.Count > 4000) { _met.Clear(); _met.UnionWith(_taken.Keys); } foreach (var r in Particles.All) Take(r); }
             _count = 0; _gone.Clear();
             foreach (var p in _taken) { var t = p.Value; if (t.On == null || t.System == null) { _gone.Add(p.Key); continue; } if ((t.As.As == Draw.Drops || t.As.Drops) && t.On.enabled && t.On.gameObject.activeInHierarchy) Throw(t); }
             foreach (int id in _gone) { _taken.Remove(id); _met.Remove(id); }
@@ -168,7 +171,7 @@ namespace Photic
             if (_state < 0) return;
             try
             {
-                if (_state == 0) { string path = Path.Combine(Path.GetDirectoryName(typeof(Flat).Assembly.Location), "photic.pictures"); _state = 1; _reading = Task.Run(() => File.ReadAllBytes(path)); return; }
+                if (_state == 0) { string path = Path.Combine(Path.GetDirectoryName(typeof(Flat).Assembly.Location), FileName); _state = 1; _reading = Task.Run(() => File.ReadAllBytes(path)); return; }
                 if (_state == 1) { if (!_reading.IsCompleted) return; _file = _reading.Result; _reading = null; Table(); _state = 2; return; }
                 for (int n = 0; n < 4; n++) // a few per frame, so that nothing jerks
                 {
@@ -183,8 +186,8 @@ namespace Photic
         }
         private static void Table()
         {
-            if (Encoding.ASCII.GetString(_file, 0, 6) != "PHPIC1") throw new Exception("photic.pictures is not such a file"); int length = BitConverter.ToInt32(_file, 6); long at = 10 + length; var c = System.Globalization.CultureInfo.InvariantCulture;
-            foreach (string line in Encoding.ASCII.GetString(_file, 10, length).Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            int length = BitConverter.ToInt32(_file, 10); long at = 14 + length; var c = System.Globalization.CultureInfo.InvariantCulture;
+            foreach (string line in Encoding.ASCII.GetString(_file, 14, length).Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries))
             {
                 var p = line.Split(' ');
                 if (p[0] == "array") { var s = new Sheet { Name = p[1], Format = p[2] == "7" ? TextureFormat.BC7 : TextureFormat.BC5, Width = int.Parse(p[3]), Sizes = int.Parse(p[4]), Frames = int.Parse(p[5]), At = at }; for (int i = 0, w = s.Width; i < s.Sizes; i++, w /= 2) s.Bytes += w * w; at += (long)s.Bytes * s.Frames; _sheets.Add(s); } // both formats: one byte for each pixel

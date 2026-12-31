@@ -55,14 +55,14 @@ Shader "Hidden/Photic/Sea"
                 d.y = max(d.y, 0); float w, h, n; _SkyMap.GetDimensions(0, w, h, n);
                 return _SkyMap.SampleLevel(linearClampSampler, d.xz / (1 + d.y) * 0.454546 + 0.5, clamp(log2(max(rough, 1e-3) * w * 0.35), 0, max(n - 1, 0))).rgb + (_Strike.b > 0 ? _Strike.rgb * pow(saturate(dot(d, _StrikeFrom.xyz)), 14) : 0);
             }
-            // The water's own look in a direction, the way the game's see-through things work it out. d in the camera's space. Gives light and the share that gets through.
-            void GameWater(float3 d, float dist, out float3 light, out float3 through)
+            // The water's own look in a direction, the way the game's see-through things work it out. bare: without the beams of lamps. d in the camera's space. Gives light and the share that gets through.
+            void GameWater(float3 d, float dist, out float3 light, out float3 through, bool bare = false)
             {
                 float3 at = saturate(mul(_UweCameraToVolumeMatrix, float4(d * settingsSampleDistance, 1)).xyz);
                 float s = at.y * _UweVolumeTextureSlices - 0.5, f = frac(s), y = 1 / _UweVolumeTextureSlices; float2 uv = float2(at.x, (s - f + at.z) * y), uv2 = uv + float2(0, y);
                 float4 loss = lerp(_UweExtinctionTexture.SampleLevel(linearClampSampler, uv, 0), _UweExtinctionTexture.SampleLevel(linearClampSampler, uv2, 0), f);
                 float4 scatter = lerp(_UweScatteringTexture.SampleLevel(linearClampSampler, uv, 0), _UweScatteringTexture.SampleLevel(linearClampSampler, uv2, 0), f);
-                float3 glow = lerp(_UweEmissiveTexture.SampleLevel(linearClampSampler, uv, 0), _UweEmissiveTexture.SampleLevel(linearClampSampler, uv2, 0), f).rgb;
+                float4 glow4 = lerp(_UweEmissiveTexture.SampleLevel(linearClampSampler, uv, 0), _UweEmissiveTexture.SampleLevel(linearClampSampler, uv2, 0), f); float3 glow = glow4.rgb * (bare && _SeaLook.z > 0 ? glow4.a : 1);
                 float3 e = max(loss.rgb * _UweExtinctionAndScatteringScale, 1e-6), up = _UweVsWaterPlane.xyz; float l = max(0, dist - loss.a), ln = max(dot(_UweFogVsLightDirection, up), 1e-4);
                 float3 sun = e * _UweSunAttenuationFactor / ln, k = -e + dot(d, up) * sun, a = (dot(d * loss.a, up) + _UweVsWaterPlane.w) * sun;
                 k = abs(k) < 1e-6 ? 1e-6 : k;
@@ -70,7 +70,7 @@ Shader "Hidden/Photic/Sea"
                 through = exp(-e * l);
                 light = max(0, phase * scatter.rgb * _UweExtinctionAndScatteringScale * (_UweFogLightColor.rgb * _UweFogLightColor.w + _UweTopAmbientColor.rgb) * scatter.a * (exp(min(l * k + a, 20)) - exp(min(a, 20))) / k) + max(0, glow * (1 - through) / e);
             }
-            float3 WaterFar(float3 d) { float3 l, t; GameWater(mul((float3x3)UNITY_MATRIX_V, d), 300, l, t); return l; } // deep water in this direction
+            float3 WaterFar(float3 d) { float3 l, t; GameWater(mul((float3x3)UNITY_MATRIX_V, d), 300, l, t, true); return l; } // deep water in this direction
 
             // Light mirrored by countless slopes too small to see (Beckmann).
             float Glitter(float3 n, float3 h, float a2) { float c = max(dot(n, h), 1e-3), c2 = c * c; return exp((c2 - 1) / (c2 * a2)) / (3.14159265 * a2 * c2 * c2); }
@@ -126,11 +126,7 @@ Shader "Hidden/Photic/Sea"
                 float3 l, t0; At(end, l, t0); const float3 bright = float3(0.2126, 0.7152, 0.0722);
                 return seen + _SeaBeams.SampleLevel(linearClampSampler, near, 0).rgb * min(dot(lerp(glow2, glow, shown), bright) / max(dot(l, bright), 1e-5), 1.5);
             }
-            // TRIAL: T-76. The fog up to a place, without the beams of lamps. What the mirrored water looks like is taken from the fog in other directions and on parts of the way. The even light of the water can be, but a lamp's beam stays where it is:
-            // it lights the clear water near the eye, too, and divided by the little that such water takes, it stood as a bright edge in the mirror; from the horizon's row it was drawn up behind far plants.
             float4 _GlowZone; // y: metres of clear water before our fog starts
-            float _PhoticMirror, _PhoticStart; // for the test: 1 = without the beams, 2 = without them only in the row of the horizon, 0 = as before; start 1: T-81 off
-            void Even(float3 p, out float3 light, out float3 through, out float3 lamps, bool row = true) { At(p, light, through); lamps = _PhoticMirror > 0.5 && (row || _PhoticMirror < 1.5) ? light * saturate(_ByLamps / max(dot(light, float3(0.2126, 0.7152, 0.0722)), 1e-6)) : 0; light -= lamps; }
             float _SeaPicture; // 1 = nothing is traced: what the water mirrors is looked for in the picture
             // What a mirrored or bent ray meets in this picture. a = share that finds nothing there. under: the ray runs through water.
             float4 FromPicture(float3 from, float3 dir, bool under)
@@ -206,7 +202,11 @@ Shader "Hidden/Photic/Sea"
                     [branch] if (_SeaPicture > 0) mirror = FromPicture(i.world, r, false);
                     float3 seen = AirMirror(Sky(r, sigma), i.world - _WorldSpaceCameraPos, r, 1e6, 1);
                     // A thing mirrored far away stands in the picture right above the water, so its distance is there too.
-                    if (_AirHaze.z + _AirRain.x > 0 && _AirOn.x > 0 && mirror.a < 1) mirror.rgb = AirMirror(mirror.rgb, i.world - _WorldSpaceCameraPos, r, min(Eye(saturate(On(_WorldSpaceCameraPos + r * 5000))) - z, 2000), 1 - mirror.a);
+                    if (_AirHaze.z + _AirRain.x + _AirBankSize.w > 0 && _AirOn.x > 0 && mirror.a < 1)
+                    {
+                        float3 from = i.world - _WorldSpaceCameraPos; float len = min(Eye(saturate(On(_WorldSpaceCameraPos + r * 5000))) - z, 2000);
+                        mirror = lerp(mirror, float4(0, 0, 0, 1), LandEnds(from + r * max(len, 0))); mirror.rgb = AirMirror(mirror.rgb, from, r, len, 1 - mirror.a); // land that has melted into the sky stood there as a dark mirror image
+                    }
                     seen = mirror.rgb + mirror.a * seen;
                     // What lies below, shifted by the waves. Only by them: what a flat sea would shift as well is left out, because it lies outside the picture too often.
                     // Never something that stands in front of the water.
@@ -239,24 +239,28 @@ Shader "Hidden/Photic/Sea"
                     if (_SeaTrue.y > 0 && _SeaMirrorUse.x > 0) { inside = mirror; outside = Traced(i.world, 1); } // or both have a ray of their own
                     [branch] if (_SeaPicture > 0) { inside = FromPicture(i.world, r, true); outside = FromPicture(i.world, t, false); }
                     float3 sky = Sky(t, sqrt(rough) * 1.5) + sun * (_SeaLook.x * 0.4 * exp((dot(t, sunAt) - 1) / (0.0012 + 2 * rough)));
-                    float3 open = WaterFar(r);
+                    float3 open = WaterFar(r), beams = 0;
                     if (_SeaLook.z > 0)
                     {
                         // That is the water from the camera on, far down below the seabed for a steep mirror. What is really mirrored is the bright water just under the surface: the glow our fog adds along the last half of the way to it.
-                        // TRIAL: T-81. Only from where the fog starts: lit things throw light into the clear water before it, which takes nothing, and divided by the little taken just behind it stood as a bright edge in steps.
-                        float3 l1, t1, l2, t2, lamps; Even(-eye * far * (_PhoticStart > 0.5 ? 0.5 : clamp(_GlowZone.y / far, 0.5, 0.98)), l1, t1, lamps, false); Even(-eye * far * 0.98, l2, t2, lamps, false); float3 took = t1 - t2; open = lerp(open, min(max(l2 - l1, 0) / max(took, 1e-3), 4) * 0.8, saturate(took * 25));
+                        // Only from where the fog starts: lit things throw light into the clear water before it, which takes nothing, and divided by the little taken just behind it stood as a bright edge in steps.
+                        float3 l1, t1, l2, t2, lamps; Even(-eye * far * clamp(_GlowZone.y / far, 0.5, 0.98), l1, t1, lamps); Even(-eye * far * 0.98, l2, t2, lamps); float3 took = t1 - t2; open = lerp(open, min(max(l2 - l1, 0) / max(took, 1e-3), 4) * 0.8, saturate(took * 25));
                         // Towards the horizon the mirror is so flat that it shows the same far water that stands right below the horizon. Anything else draws a line there.
                         // Looked up a little below it: above it the fog's totals go on past the surface, into the air, and come out too blue.
                         float3 l4, t4; Even(normalize(float3(-eye.x, -0.004, -eye.z)) * 5000, l4, t4, lamps); level = float4(l4, smoothstep(0.14, 0.01, abs(eye.y)) * smoothstep(40, 160, far));
                         // A little steeper it still mirrors the water that lies beyond this place, not the water here: near the edge of a green biome that is blue (KI-36).
                         float3 l5, t5; Even(normalize(float3(-eye.x, -0.004, -eye.z)) * far, l5, t5, lamps); open = lerp(open, max(l4 - l5, 0) / max(t5, 0.03), smoothstep(0.35, 0.08, abs(eye.y)));
+                        // Beams of lamps go on in the mirror, or the cone ends at the horizon in a straight edge (KI-98). With the eye just below the surface, the mirrored way looks the same from the eye as from the surface, so the grid knows its light: what comes behind the length of the way to the surface.
+                        // Deeper, the two ways lie too far apart; there the beam itself stands before the surface.
+                        float close = smoothstep(3, 1, _SeaMore.x + _SeaMore.y - _WorldSpaceCameraPos.y); // below the wave, not below the still sea
+                        [branch] if (close > 0) { float3 l6, t6, a6, l7, t7, a7; Even(r * far, l6, t6, a6); Even(r * 5000, l7, t7, a7); a7 = max(a7 - a6, 0) * close; beams = a7 / max(t6, 0.03); level.rgb += a7; }
                     }
-                    c = lerp((outside.rgb + outside.a * sky) * _UnderWaterSkyBrightness, inside.rgb + inside.a * open, fresnel);
+                    c = lerp((outside.rgb + outside.a * sky) * _UnderWaterSkyBrightness, inside.rgb + inside.a * open + beams, fresnel);
                 }
 
                 // Foam: where waves have folded over, and where the water touches something.
                 float edge = saturate(1 - hull / max(_FoamDistance, 0.1)), shallow = above ? saturate(1 - (behind - z) * max(eye.y, 0.15) / 0.12) : 0;
-                float touch = (edge * 0.35 + shallow * 0.3) * saturate(1 - far / 150), foam = saturate((s.fresh + s.old + s.worn) * _SeaMore.w) + touch;
+                float touch = (edge * 0.35 + shallow * 0.3) * (saturate(1 - far / 150) * s.open), foam = saturate((s.fresh + s.old + s.worn) * _SeaMore.w) + touch;
                 float2 drift = i.still - _FrothAt.xy, driftX = ddx(drift), driftY = ddy(drift); // its pattern drifts along with it
                 [branch] if (_OwnFoam == 1)
                 {
@@ -342,7 +346,7 @@ Shader "Hidden/Photic/Sea"
                 float power = saturate((foam - 0.3) * 1.6) * (1 - smoothstep(0.35, 0.5, distance(site, eye.xz) / box)); if (power <= r.z) return o;
                 bool mist = own.z < 0.45; float s = age * life; float2 wind = -float2(0.765, 0.644) * (mist ? 2.2 : 1.1);
                 float3 p = float3(site.x, _SeaMore.x, site.y) + SeaShift(site, 0.3) + float3((r2.x - 0.5) * 1.2 * s, (mist ? 0.7 * s - 0.4 * s * s : (1.2 + 2.6 * r2.y * power) * s - 4.9 * s * s), (r2.z - 0.5) * 1.2 * s) + float3(wind.x, 0, wind.y) * s;
-                float size = mist ? lerp(0.25, 1.1, age) : lerp(0.008, 0.025, r2.x * r2.x), cover = mist ? 0.13 * power : 0.85;
+                if (Sheltered(p)) return o; float size = mist ? lerp(0.25, 1.1, age) : lerp(0.008, 0.025, r2.x * r2.x), cover = mist ? 0.13 * power : 0.85;
                 return Place(o, v, p, size, 0, cover * _Weather.z * saturate(age * 8) * (1 - age), mist);
             }
             float4 Frag(D i) : SV_Target { return Colour(i); }
@@ -360,7 +364,7 @@ Shader "Hidden/Photic/Sea"
             D Drops(uint v : SV_VertexID, uint n : SV_InstanceID)
             {
                 D o = (D)0; o.at = float4(2, 2, 2, 1); float3 r = Hash3(float3(n % 1013, n / 1013, 5)), r2 = Hash3(float3(n / 1009, n % 1009, 11)), eye = _WorldSpaceCameraPos; float box = n % 3 == 0 ? 14 : 44;
-                float3 fall = float3(-0.765 * 2.4, -8.5 - 2 * r2.x, -0.644 * 2.4); float3 p = (frac(r + (fall * _Weather.y - eye) / box) - 0.5) * box + eye; if (p.y < _SeaMore.x + _SeaMore.y * 0.5) return o;
+                float3 fall = float3(-0.765 * 2.4, -8.5 - 2 * r2.x, -0.644 * 2.4); float3 p = (frac(r + (fall * _Weather.y - eye) / box) - 0.5) * box + eye; if (p.y < _SeaMore.x + _SeaMore.y * 0.5 || Sheltered(p - float3(0, 0.22, 0))) return o; // with its lower half
                 float edge = saturate((0.5 - max(abs(p.x - eye.x), max(abs(p.y - eye.y), abs(p.z - eye.z))) / box) * 5);
                 return Place(o, v, p, 0.0032, fall * 0.04, 0.75 * edge, false); // as long as an eye or a camera smears it
             }

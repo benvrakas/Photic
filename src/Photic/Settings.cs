@@ -18,8 +18,9 @@ namespace Photic
         public float Curve = 1;            // above 1 the slider is finer at the low end
         public bool Whole, Switch; public string[] Choices;
         public bool Local;                 // depends on the player's own graphics card, so presets neither hold nor change it
-        public bool IsSpeed => Part == Settings.Speed && !Local; // costs time and hardly changes the look: set by the speed levels, and left alone when the menu loads a look
+        public bool IsSpeed => Part == Settings.Speed && !Local; // costs time and hardly changes the look: set by the quality levels, and left alone when the menu loads a look
         public bool Leading;               // always in the menu; the others are behind "More"
+        public string Later; public System.Func<int> Waits; // when a change takes effect, if not at once ("needs restart"); 0 = at once after all, 1 = would have to wait, 2 = a change is waiting
         internal float Base;               // what the preset in use says
         public System.Func<string> Cannot;  // says why this has no effect on this PC, or null
         public Setting Needs;              // the switch that has to be on for this one to do anything
@@ -53,19 +54,21 @@ namespace Photic
         /// For sliders that go round the color wheel: the name of the color.
         public string Color => Key.EndsWith(".hue") ? Hues[Mathf.RoundToInt(_value / 30) % 12] : null;
         public float AutoBelow; public System.Func<string> Now; // below this value the mod chooses by itself; and what comes out of it, shown next to the name
-        public string Text => _value < AutoBelow ? "Auto" : Switch ? (_value > 0.5f ? "On" : "Off") : Choices != null ? Choices[Here] : Written(Shown) + Unit;
+        public string Text => AutoBelow > 0 && _value < AutoBelow ? "Auto" : Switch ? (_value > 0.5f ? "On" : "Off") : Choices != null ? Choices[Here] : Written(Shown) + Unit;
 
         // ---- What the player sees and types: the value in its unit. Files, presets and effects keep the value itself. ----
         public float Per = 1;              // how many of the unit a value of 1 is
         public System.Func<float, float> Out, In; // for a unit that a factor can't give: from the value to the number shown, and back
         public float Least;                // the number shown only changes in steps of this size
         public float Shown => Show(_value);
+        /// How the menu would write another value.
+        public string TextOf(float v) { float was = _value; _value = v; string text = Text; _value = was; return text; }
         private float Show(float v) => Out != null ? Out(v) : v * Per;
         private float Back(float n) => In != null ? In(n) : n / Per;
         private string Written(float n)
         {
             float size = Mathf.Abs(n); bool plain = Unit == "" || Unit == "x"; // a strength always has two places, a quantity only those it needs
-            return n.ToString(Whole ? "0" : size < 0.1f && size > 0 ? plain ? "0.000" : "0.###" : plain ? "0.00" : size < 9.995f ? "0.##" : size < 99.95f ? "0.#" : "0", CultureInfo.InvariantCulture);
+            return n.ToString(Whole ? "0" : size < 0.0995f && size > 0 ? plain ? "0.000" : "0.###" : plain ? "0.00" : size < 9.995f ? "0.##" : size < 99.95f ? "0.#" : "0", CultureInfo.InvariantCulture);
         }
         private static readonly Regex Number = new Regex(@"^[+-]?(\d+([.,]\d*)?|[.,]\d+)");
         /// The number at the start of what was typed, with or without a unit behind it and with a point or a comma.
@@ -87,17 +90,17 @@ namespace Photic
             float least = Mathf.Max(Whole ? 1 : (Max - Min) * Per >= 1 ? 0.01f : 0.001f, size), ten = Mathf.Pow(10, Mathf.Floor(Mathf.Log10(least) + 1e-4f)), n = least / ten;
             return ten * (up ? n <= 1.001f ? 1 : n <= 2.001f ? 2 : n <= 5.001f ? 5 : 10 : n >= 4.999f ? 5 : n >= 1.999f ? 2 : 1);
         }
-        /// From the mouse: round numbers, about as close together as the slider can tell apart.
+        /// From the mouse: round numbers, about as close together as the slider can tell apart. Goes the same way as typing, so the number one sees always stands for the same value.
         public void Drag(float slide)
         {
             if (slide <= 0 || slide >= 1) { Slide = slide; return; }
-            float n = At(slide), step = Round(Mathf.Abs(At(slide + 0.004f) - At(slide - 0.004f)) / 2, true); Value = Back(Mathf.Round(n / step) * step);
+            float n = At(slide), step = Round(Mathf.Abs(At(slide + 0.004f) - At(slide - 0.004f)) / 2, true); Type(Written(Mathf.Round(n / step) * step));
         }
         /// One step up (1) or down (-1), for the arrow keys and the controller.
         public void Step(int by)
         {
             float n = Shown, step = Round(Mathf.Abs(At(Slide + 0.01f) - At(Slide - 0.01f)), false);
-            n = Least >= step ? n + by * Least : (by > 0 ? Mathf.Floor(n / step + 1.001f) : Mathf.Ceil(n / step - 1.001f)) * step; if (n < AutoBelow) n = by > 0 ? AutoBelow : Min;
+            n = Least >= step ? n + by * Least : (by > 0 ? Mathf.Floor(n / step + 1.001f) : Mathf.Ceil(n / step - 1.001f)) * step; if (AutoBelow > 0 && n < AutoBelow) n = by > 0 ? AutoBelow : Min;
             Value = Back(n);
         }
     }
@@ -142,18 +145,18 @@ namespace Photic
         // ---- Light behaviour ----
         public static readonly Setting Bounced, Direct, Leaves, Skin, SkinDeep, Reflections, WaterLoss, SunDepth, WaterClear;
         // ---- Water ----
-        public static readonly Setting WetOn, WetStrength, WetTime, CausticsOn, RaysOn, LowRays, LowWater, DustOn, FloatOn, GlowOn, GlassOn, BendOn, BaseOut, BaseIn, CraftOut, CraftIn, TankBend, BendRate, BendFar, BendThrough, BendThroughFar, BendPlants, BendNet, CausticsRange, BendCraft, BendBase, BendIn, CurveOn, MirrorIn, MirrorOut, Worn, WornWave, WornRough, WornSmudge, WornScratch, WornMarks, WornDust, WaterDense, AirDense, SunBends, Thrown, Sparkle, Matte, FogFine, Pooled, ReliefOn, VaryOn, ReliefDepth, ReliefDark, ReliefFine, FogOn, Density, OtherWater, WarmWater, ClearZone, Scatter, OwnGlow, FogSun, FogLight, FogLamps, LavaAir, FogGlow, SunShadows, RoomsOn, RoomHaze, SunSoft, SeeThrough, Dust, DustLight, DustDark, Kick, KickTime, Silt, SiltThick, SiltGround, SiltWisps, SiltSwirl, SiltRise, SiltJets, SiltCreatures, SiltSight, EffectsOn, EffectsBright, FlatOn, FlatWater, FlatMask, Plumes, Bubbles, BubbleLight, SeaOn, WaveHeight, Float, RefractOn, WindowOn, CrestsOn, FoamOn, Whitecaps, SeaFoam, FoamThick, FoamOld, FoamBubbles, FoamShade, ShoreFoam, Streaks, HullFoam, Trail, Wake, LensEdge, Spray, Rain, SeaGlitter, Caustics, GodRays;
+        public static readonly Setting SplashOn, PoolsOn, PoolRipples, PoolNet, WetOn, WetStrength, WetTime, WetGround, CausticsOn, RaysOn, LowRays, DustOn, FloatOn, FloatBack, GlowOn, GlassOn, BendOn, BaseOut, BaseIn, CraftOut, CraftIn, TankBend, BendRate, BendFar, BendPlants, BendNet, CausticsRange, CausticsDepth, CausticsDeep, BendCraft, BendBase, BendIn, CurveOn, MirrorIn, MirrorOut, Worn, WornWave, WornRough, WornSmudge, WornScratch, WornMarks, WornDust, WaterDense, AirDense, SunBends, Thrown, RayShine, Sparkle, Matte, FogFine, Pooled, ReliefOn, VaryOn, ReliefDepth, ReliefDark, ReliefFine, FogOn, Density, OtherWater, WarmWater, ClearZone, Scatter, OwnGlow, FogSun, FogLight, FogLamps, FogBare, LavaAir, FogGlow, SunShadows, RoomsOn, RoomHaze, RoomMurk, SunSoft, SeeThrough, Dust, DustLight, DustDark, Kick, KickTime, Silt, SiltThick, SiltGround, SiltWisps, SiltBillows, SiltFine, SiltSwirl, SiltRise, SiltJets, SiltCreatures, SiltSight, EffectsOn, EffectsBright, FlatOn, FlatWater, FlatSmoke, FlatBits, MaskOn, FlatMask, MaskTime, Plumes, Bubbles, BubbleLight, SeaOn, WaveHeight, Float, RefractOn, WindowOn, CrestsOn, FoamOn, Whitecaps, SeaFoam, FoamThick, FoamOld, FoamBubbles, FoamShade, ShoreFoam, Streaks, HullFoam, Trail, Wake, LensEdge, Spray, Rain, SeaGlitter, Caustics, GodRays;
         // ---- Sky ----
-        public static readonly Setting SkyOn, Lightning, Storms, StormPower, SkyBright, SkyAir, SkyHaze, SunsetColor, SunSize, CloudCover, CloudChange, CloudDense, CloudBase, CloudHeight, CloudSize, CloudSpeed, CloudBright, CloudThin, CloudShadows, Stars, Galaxy, PlanetPath, PlanetDays, PlanetSize, PlanetBright, MoonSize, AirOn, AirAmount, AirHeight, AirBeams, AirMist, AirMistHeight, RainVeil, AirOften, AirVary, AirChange, AirLamps, BankOn, BankMist;
+        public static readonly Setting SkyOn, Lightning, BoltBright, RainClouds, Storms, StormPower, SkyBright, SkyAir, SkyHaze, SunsetColor, SunSize, CloudCover, CloudChange, CloudDense, CloudBase, CloudHeight, CloudSize, CloudSpeed, CloudBright, CloudThin, CloudShadows, Stars, Galaxy, PlanetPath, PlanetDays, PlanetSize, PlanetBright, MoonSize, AirOn, AirAmount, AirHeight, AirBeams, AirMist, AirMistHeight, RainVeil, AirOften, AirVary, AirChange, AirLamps, BankOn, BankMist;
         // ---- Picture ----
-        public static readonly Setting Hdr, HdrShine, HdrPeak, HdrPaper, HdrDark, HdrHud, Brightness, ToneMapping, Highlights, CurveToe, CurveStart, CurveWhite, CurveColor, Shadows, Warmth, Tint, Vibrance, DarkHue, DarkTint, LightHue, LightTint, Grain, Sharpen, Adapt, Contrast, Gamma, Black, Saturation, Red, Green, Blue, Edges, Bloom, LensDirt, DitherOn;
+        public static readonly Setting Hdr, HdrShine, HdrPeak, HdrPaper, HdrDark, HdrHud, Brightness, ToneMapping, Highlights, CurveToe, CurveStart, CurveWhite, CurveColor, Shadows, Warmth, Tint, Vibrance, DarkHue, DarkTint, LightHue, LightTint, Grain, Sharpen, Adapt, Contrast, Gamma, Black, Saturation, Red, Green, Blue, Edges, Bloom, LensDirt, DitherOn, FlareAbove, FlareStrength, FlareLength, FlareColor, FlareFrom, FlareBelow, FlareStrengthBelow, FlareLengthBelow, FlareColorBelow, FlareFromBelow, DirtAbove, DirtBelow, DirtPicture, SmokeShade;
         // ---- Quality ----
-        public static readonly Setting Bounces, Rays, Brightest, MemoryLight, MemoryDirect, FarHaze, FarHazeFrom, Detail, Regions, DeepColor, MemoryShine, MemoryCache, Smoothing, MemoryFog, MemoryGrid, QuickLight, RayDistance, BounceDistance, View, FadeIn, FullMap, FarThings, Upscaling, TargetRate, UpscalingMethod, Rebuild, RaySize, DirectX12, FrameGeneration;
+        public static readonly Setting Bounces, Rays, Brightest, MemoryLight, MemoryDirect, FarHaze, FarHazeFrom, Detail, Regions, DeepColor, MemoryShine, MemoryCache, Smoothing, MemoryFog, MemoryGrid, QuickLight, RayDistance, BounceDistance, View, FadeIn, FullMap, FarThings, Upscaling, TargetRate, UpscalingMethod, Rebuild, RaySize, WaterRate, DirectX12, FrameGeneration;
 
         static Settings()
         {
             _tab = "Lighting"; _group = "Lighting Mode";
-            Mode = Pick("light.mode", "Lighting Mode", 1, "Path Traced: every bounce of the light is followed. Voxel: bounced light comes from coarse blocks around you, and the game's own lamps, shadows and reflections stay. For graphics cards without ray tracing. Original: the game's own lighting.", "Original", "Path Traced", "Voxel");
+            Mode = Pick("light.mode", "Lighting Mode", 1, "Path Traced: every bounce of the light is followed. Voxel: bounced light comes from coarse blocks around you, and the game's own lamps, shadows and reflections stay. Traces no rays, so it is the fast choice, and works on graphics cards without ray tracing. Original: the game's own lighting.", "Original", "Path Traced", "Voxel");
             Mode.Barred = i => !NativeRays.Rays && i == 1; Mode.Cannot = () => NativeRays.Rays ? null : "This graphics card has no ray tracing, so Path Traced can't run here.";
             _group = "Environment";
             Sun = Times("sun", "Sunlight Intensity", "Brightness of the sun, on surfaces and in the water.");
@@ -167,9 +170,9 @@ namespace Photic
             LampsHand = Times("lamps.hand", "Handheld Lights", "Flashlight and Seaglide. Full effect only with traced shadows.");
             LampsOther = Times("lamps.other", "Other Lights", "Flares, wrecks, alien structures and creatures. Full effect only with traced shadows.");
             LampsFill = Add("lamps.fill", "Hidden Lamps of Plants", 1, 0, 1, "The game hides lamps in and around glowing plants and in caves. 100%: they give what the glow beside them does not, in brightness and colour. 0%: they are off wherever something glows nearby.");
-            _group = "Emissive Lighting";
-            GlowOn = Flip("glow.on", "Emissive Lighting", true, "Glowing textures light up what is around them. Off: they only glow themselves, as in the original game, and its hidden lamps next to them come back.");
-            Glow = Times("glow.all", "Overall Emissive Intensity", "How strongly glowing objects light up their surroundings. The sliders below are applied on top.");
+            _group = "Light from Glowing Things";
+            GlowOn = Flip("glow.on", "Light from Glowing Things", true, "Glowing textures light up what is around them. Off: they only glow themselves, as in the original game, and its hidden lamps next to them come back.");
+            Glow = Times("glow.all", "Overall Glow Strength", "How strongly glowing objects light up their surroundings. The sliders below are applied on top.");
             GlowBase = Times("glow.base", "Bases", "Wall panels, screens, fabricators and lights on the outside.");
             GlowVehicle = Times("glow.vehicle", "Vehicles", "Cockpit screens and other glowing parts of vehicles.");
             GlowInside = Times("glow.inside", "Vehicle Interiors", "Screens and lights inside the Seamoth, the Prawn Suit and the Cyclops, on top of Vehicles. Lower keeps cabins darker at night.");
@@ -188,8 +191,9 @@ namespace Photic
             SkinDeep = Add("skin.depth", "Skin Depth", 5, 0.5f, 30, "How deep light gets into skin and soft plants. Higher: thicker parts glow too.", 2, unit: " cm"); SkinDeep.Means = 0.01f; // effects count in metres
             _group = "Reflections";
             Reflections = Times("reflect", "Reflection Intensity", "Strength of ray traced reflections and highlights.", 5);
+            RayShine = Add("reflect.rayshine", "Light from Metal", 1, 0, 2, "How much light shiny surfaces pass on to their surroundings, and how bright they look in mirrors and through glass. Metal throws back most of its light this way. 0: only their dull colour counts there.", 2);
             Sparkle = Add("reflect.sparkle", "Sparkle Filter", 1, 0, 4, "Shiny things with fine bumps, like metal gratings, glitter in single points. This turns that into a soft shine. 0: off.", 2);
-            Matte = Add("reflect.matte", "Matte Limit", 0.06f, 0.02f, 0.5f, "Surfaces duller than this get no reflection rays of their own. Higher: faster, but more things look dull.", 2);
+            Matte = Add("reflect.matte", "Reflection Dullness Limit", 0.06f, 0.02f, 0.5f, "Surfaces duller than this get no reflection rays of their own. Higher: faster, but more things look dull.", 2);
 
             _tab = "Water"; _group = "Color of the Water";
             OtherWater = Add("fog.other", "Water of Other Regions", 1, 0, 1, "How much of the water of other regions can be seen from here. 100%: all of it, as in reality, such as open blue water next to a green kelp forest. 0%: all the water in view looks like the water around you, as in the original game, and changes as you swim.");
@@ -200,8 +204,9 @@ namespace Photic
             FogSun = Times("fog.sun", "Sunlight in Water", "How strongly the sun lights up cloudy water.");
             FogLight = Times("fog.even", "Ambient Light in Water", "How strongly the soft light from all around lights up cloudy water. Lower for darker water.");
             FogLamps = Times("fog.lamps", "Headlight and Lamp Beams", "How strongly headlights, flashlights and other lamps light up the water around their beams. Sunbeams are God Rays.");
-            FogGlow = Times("fog.glow", "Emissive Glow", "How strongly glowing objects light up the water around them.");
-            LavaAir = Add("fog.lava", "Glow Above Lava", 0.1f, 0, 1, "How much the water in the lava zones glows from the lava below. Low: a hot shimmer above the lava, and darkness around it. 100%: the light fills the whole cave.");
+            FogBare = Times("fog.bare", "Beams Without a Lamp", "The game also hangs lights in the open water where no lamp is, such as over the Sea Emperor. This is how strong their beams are; what they light stays as bright. 0: no such beams.", 5);
+            FogGlow = Times("fog.glow", "Water Lit by Glow", "How strongly glowing objects light up the water around them.");
+            LavaAir = Add("fog.lava", "Glow Above Lava", 0.05f, 0, 1, "How much the water and the smoke in the lava zones glow from the lava below. Low: a hot shimmer above the lava, and darkness around it. 100%: the light fills the whole cave.", 2.322f);
             SunShadows = Flip("fog.shadows", "Volumetric Shadows", true, "Terrain, bases and vehicles cast shadows in the water itself, not only on the ground.");
             SeeThrough = Flip("fog.seethrough", "Turbidity on Glass and Bubbles", true, "Cloudy water also dims glass, bubbles and the sea surface behind it.");
             _group = "Sea Surface";
@@ -209,6 +214,10 @@ namespace Photic
             WaveHeight = Times("sea.height", "Wave Height", "Height of the waves.", 4);
             FloatOn = Flip("sea.float.on", "Floating on Waves", true, "Boats, the lifepod, loose items and swimmers move with the waves. Off: they stay level, as in the original game.");
             Float = Add("sea.float", "Wave Motion", 1, 0, 1, "How much they move.");
+            FloatBack = Flip("sea.float.back", "Stay Up Swimming Backwards", false, "Swimming backwards while looking up keeps you at the surface. Off: you dive, as in the original game.");
+            PoolsOn = Flip("pools", "Calm Enclosed Water", false, "Moonpools, flooded rooms and the sea inside caves lie calm, with small ripples instead of waves, white caps and surf, and clear water that bends the view. Off: the original surface in pools, and the waves of the sea go on in caves.");
+            PoolNet = Times("pools.caustics", "Caustics of Enclosed Water", "Light that the ripples gather on the ground below, and faintly on walls and ceilings above. Only where there is light.", 4);
+            PoolRipples = Times("pools.ripples", "Ripples of Enclosed Water", "How strong the small ripples of calm, enclosed water are.", 4);
             RefractOn = Flip("sea.refract", "Realistic Refraction", true, "Seen from above, everything under water is bent and looks shallower, as in real water. Off: the picture is only shifted by the waves, as in the original game.");
             WindowOn = Flip("sea.window", "Precise View from Below", true, "Traces both what the surface mirrors and what is seen through it. Off: only the stronger of the two.");
             CrestsOn = Flip("sea.crests", "Waves Reflect Waves", true, "Tall waves mirror each other. Off: they only mirror the sky and what stands around.");
@@ -232,11 +241,12 @@ namespace Photic
             CausticsOn = Flip("sea.caustics.on", "Realistic Caustics", true, "The moving net of sunlight on everything below, cast by the real waves above. Off: the game's own pattern. Only with traced shadows.");
             Caustics = Times("sea.caustics", "Caustics Intensity", "Strength of the realistic caustics.", 6);
             CausticsRange = Tuned("sea.caustics.range", "Caustics Range", 2, 0.5f, 2, "How far away the net of light and the beams still show. Higher: the net gets coarser in the distance, near you it stays the same.");
+            CausticsDepth = Times("sea.caustics.depth", "Caustics Depth", "How far down caustics reach before they fade out. Lower: they fade sooner. Shallow water stays the same.", 4);
+            CausticsDeep = Times("sea.caustics.deep", "Deep Caustics", "Soft, slow patches of sunlight that the long waves throw on deep ground, where the fine net has faded, so that it doesn't look still. 0: none, as deep water would really be.", 4);
             SunBends = Flip("sea.sunbend", "Sunlight Bends in Water", true, "Beams, shadows and caustics get steeper where sunlight enters the sea, as in real water, and line up with the sun you see through the surface. How much follows from the densities on the Glass page. Off: they keep the angle they have in the air.");
             RaysOn = Flip("sea.rays.on", "God Rays", true, "Beams of sunlight in the water, shaped by the waves above and cut off by whatever is in their way. Off: the game's own sun shafts. For no beams at all, leave this on and set the intensity to 0.");
-            GodRays = Times("sea.rays", "God Rays Intensity", "Strength of the beams. 0: none at all, also not the game's.", 12);
+            GodRays = Add("sea.rays", "God Rays Intensity", 2, 0, 12, "Strength of the beams. 1: near the original. 0: none at all, also not the game's.", Mathf.Log(6, 2), unit: "x"); // 2: chosen by the user; becomes 1.0x when everything is tuned
             LowRays = Times("sea.rays.low", "God Rays at Low Sun", "How strong the beams are in the morning and evening, against those at noon. 1: calm, near the original. 2: the full strength of a low sun.", 3);
-            LowWater = Times("fog.sun.low", "Low Sun in Water", "How much light the water takes from the sun in the morning and evening. 0: as in reality, dark early. 1: nearer to the original game.", 2);
 
             _tab = "Effects"; _group = "Creatures";
             EyesOn = Pick("eyes", "Eyeshine", 1, "The eyes of hunters shine back when your lamp hits them in the dark, like a cat's. Whole Eye: as with pupils wide open. Pupil: only the pupil as it is painted. Off: as in the original game.", "Off", "Whole Eye", "Pupil"); // 1 was "on" in older presets
@@ -260,6 +270,8 @@ namespace Photic
             SiltSight = Add("silt.sight", "Sight in the Thickest Silt", 4.2f, 0.5f, 20, "How far you can still see when everything is stirred up. Low: you are as good as blind. High: silt never gets in the way much.", 2.4f, unit: " m");
             SiltGround = Add("silt.ground", "Ground Color in Silt", 1, 0, 1, "How much silt takes on the color of the ground it came from. 0%: always sandy brown.");
             SiltWisps = Times("silt.wisps", "Silt Wisps", "How uneven silt looks: thinner and denser wisps, and slow, large banks that show in a lamp's beam. 0: an even cloud.", 2);
+            SiltBillows = Tuned("silt.billows", "Silt Billows", 1.35f, 0, 2, "How sharp and lumpy silt looks in the first seconds, while it still shoots up. The side towards the sun is bright, the other one in shade. 0: soft from the start, and evenly lit.");
+            SiltFine = Times("silt.fine", "Fine Silt Detail", "Fine grain in silt close to your eyes. 0: smooth.", 2);
             SiltSwirl = Times("silt.swirl", "Silt Swirl", "How much the water whirls and spreads the silt. 0: it only follows whatever swims by.", 3);
             SiltRise = Times("silt.rise", "Silt Spread", "How far silt climbs and spreads by itself through a cave, in slow, large eddies. 0: it stays near where it was stirred up. High: it soon fills tall caves up to the roof.", 3);
             SiltJets = Times("silt.jets", "Prawn Suit Jets on Silt", "How hard the Prawn Suit's jets blast the ground below and throw up silt. 0: they leave it alone.", 3);
@@ -267,17 +279,24 @@ namespace Photic
             _group = "Smoke, Bubbles and Splashes";
             EffectsOn = Flip("effects.light", "Lit Splashes and Trails", true, "Splashes, foam, spray and the trails of swimmers and creatures take the light around them. Off: the game's fixed brightness.");
             EffectsBright = Times("effects.bright", "Splash and Trail Brightness", "Brightness of splashes, foam, spray and trails.", 4);
-            FlatOn = Flip("flat", "New Splashes and Drips", false, "Splashes, spray, drips and lumps of air are drawn anew: torn water, single drops and mist. Off: the game's own small pictures."); FlatOn.Cannot = () => ExtraFiles.Has("photic.pictures") ? null : "Not in this version yet: its pictures (photic.pictures) come with a later one.";
+            SmokeShade = Times("smoke.shade", "Smoke Shading", "How much great columns of smoke, such as the burning Aurora's, shade themselves: a bright side towards the sun, a dark one away from it, and firelight that only reaches the smoke near the flames. 0: every puff is lit as if it were alone.", 3);
+            FlatOn = Flip("flat", "New Flat Effects", true, "Leaks, blood, smoke, fire and sparks are drawn anew where that looks better. Off: the game's own small pictures."); FlatOn.Cannot = () => ExtraFiles.EffectsNote;
             FlatWater = Times("flat.water", "Splash Strength", "How much water flies about in splashes, spray and drips.", 2);
-            FlatMask = Times("flat.mask", "Water on the Mask", "How much water runs off your mask after you come up. 0: the game's own short blur.", 2);
+            FlatSmoke = Times("flat.smoke", "Smoke, Fire and Blood Strength", "How dense the newly drawn smoke, fire and blood are.", 2);
+            FlatBits = Times("flat.bits", "Spark and Debris Strength", "How clearly the newly drawn sparks, ashes, sand and shards show.", 2);
+            SplashOn = Flip("splash.fall", "Splash of Falling Vehicles", true, "A Seamoth or Prawn Suit that falls back into the sea throws up water, more the harder it hits. Off: only the sound, as in the original game.");
+            MaskOn = Flip("flat.mask.on", "Water on the Mask", true, "Drops run off your mask after you come up, and air streams past it when you go under. Off: the game's own short blur.");
+            FlatMask = Times("flat.mask", "Mask Water Strength", "How much water is on your mask.", 2);
+            MaskTime = Add("flat.mask.time", "Drops Fade After", 2, 0.5f, 10, "How long drops stay on your mask after you come up.", unit: " s");
             Plumes = Flip("plumes", "Volumetric Smoke", true, "Smoke, blood, ink and gas in the water get a real body that catches light and hides what is behind. Off: only the game's flat pictures.");
             Bubbles = Flip("bubbles", "Enhanced Bubbles", true, "Bubbles with refraction and reflections. Off: the game's own bubbles.");
             BubbleLight = Times("bubbles.light", "Bubble Brightness", "Brightness of highlights on bubbles.", 10);
             _group = "Wet Surfaces";
             // TRIAL(T-89): off until the test "wet" has been read, then on
-            WetOn = Flip("wet", "Wet Surfaces", false, "Waves leave a wet, shiny band on bases, rocks and beaches, vehicles come up dripping and dry slowly, and rain wets what lies under the open sky. Off: everything looks dry, as in the original game.");
+            WetOn = Flip("wet", "Wet Surfaces", false, "Waves leave a wet, shiny band on bases, rocks and beaches, vehicles come up dripping and dry slowly, and rain wets what lies under the open sky: walls, glass, rock and sand, with puddles in hollows. Off: everything looks dry, as in the original game.");
             WetStrength = Times("wet.strength", "Wetness", "How dark and shiny wet surfaces get.", 2);
             WetTime = Times("wet.time", "Drying Time", "How long things stay wet. 1.00x: vehicles are dry about 30 seconds after they came up.", 5);
+            WetGround = Flip("wet.ground", "Shiny Wet Ground", true, "Wet rock, sand and plants mirror the sky, with puddles and running water. Off: they only get darker, which is faster while it rains on land.");
             _group = "Ground";
             ReliefOn = Flip("relief", "Terrain Depth", true, "Cracks, stones and bumps in the ground near you become real shape instead of paint. Off: the game's flat ground.");
             VaryOn = Flip("ground.vary", "Break Up Repeating Ground", true, "Rock faces, cliffs and sand no longer show the same patch over and over: pieces of the game's own textures are shifted at random and blended together. Off: as in the game.");
@@ -298,7 +317,7 @@ namespace Photic
             WornMarks = Times("glass.marks", "Water Marks", "Rims of dried drops, and runs.", 5);
             WornDust = Times("glass.dust", "Dust", "Specks on the glass.", 5);
             _group = "Refraction";
-            BendOn = Flip("reflect.bend", "Glass Bends Light", true, "Glass between air and water bends the view like real glass. Off: everything is seen straight, the cheapest.");
+            BendOn = Flip("reflect.bend", "Refraction in Glass", true, "Glass between air and water bends the view like real glass. Off: everything is seen straight, the cheapest.");
             BendCraft = Add("glass.bend.craft", "Bend, Looking Out of Vehicles", 0.25f, 0, 1, "How strongly the windows of the Seamoth, the Prawn Suit and the Cyclops bend the view for whoever sits inside. 100%: as in reality, where things look a third larger and shift when you turn. Lower: calmer, and easier to steer by. 0%: seen straight, and no rays for it.");
             BendBase = Add("glass.bend.base", "Bend, Looking Out of Bases", 0.25f, 0, 1, "The same for base windows, glass corridors, domes and observatories, seen from inside. Where two panes meet at an angle the view jumps, and the more the glass bends, the farther.");
             BendIn = Add("glass.bend.in", "Bend, Looking In and Tanks", 1, 0, 1, "The same for windows seen from the water, and for fish tanks and alien containments from every side.");
@@ -315,8 +334,6 @@ namespace Photic
             TankBend = Bend("glass.tank", "Fish Tanks and Containments", "Aquariums and alien containments, from every side.");
             BendRate = Pick("glass.rate", "Rays per Frame for Full", 1, "How many pixels of a Full pane get a new ray in every frame. The others are filled from their neighbours and the last frames. Fewer: faster, but softer in motion.", "Quarter", "Half", "All");
             BendFar = Add("glass.far", "Traced Glass Distance", 80, 5, 200, "Panes farther away than this use Fast.", 1.5f, true, " m");
-            BendThrough = Flip("glass.through", "Glass Seen Through Glass", true, "Sitting in a vehicle or a base, the windows of other vehicles and bases near you bend the view as well. Off: only the glass around you does.");
-            BendThroughFar = Add("glass.through.far", "Glass Seen Through Glass Distance", 30, 5, 100, "Up to where. It fades in over the last part of the way.", 1.5f, true, " m");
             BendPlants = Flip("glass.plants", "Swaying Plants Through Glass", true, "Plants behind bending glass are taken from the picture, where they sway, and only from rays where the picture has none. Off: always from rays. They stand still then, and may show twice.");
             BendNet = Flip("glass.net", "Caustics Through Glass", true, "The moving net of sunlight on what you see through bending glass. Off: average sunlight there, a little faster.");
             _tab = "Sky"; _group = "Atmosphere";
@@ -342,6 +359,7 @@ namespace Photic
             CloudShadows = Add("cloud.shadows", "Cloud Shadows", 0.8f, 0, 1, "How much the sun dims when a cloud passes in front of it, above and below the water.");
             Rain = Add("sky.rain", "Rain", 0, 0, 1, "Rain above the water, with rings on the sea. Goes well with a high cloud cover.");
             Lightning = Add("sky.lightning", "Lightning", 0.5f, 0, 1, "How often lightning strikes far out while it rains. Warning: flashing lights. 0: never.");
+            BoltBright = Times("sky.lightning.bolt", "Lightning Bolt Brightness", "How bright the bolt itself stays behind rain. The light around it stays the same. 0: rain hides most of it.", 3);
             Storms = Add("weather.storms", "Storms", 0.35f, 0, 1, "How likely a storm is in every quarter of an hour, three quarters of a day in the game: dark clouds, high waves, rain and lightning, then it clears again. 0%: never.");
             StormPower = Times("weather.power", "Storm Strength", "How rough storms get.", 1.5f);
             _group = "Night Sky";
@@ -354,12 +372,16 @@ namespace Photic
             MoonSize = Times("sky.moon", "Moon Size", "Width of the small moon in the sky. 0: no moon.", 6);
 
             _tab = "View Distance"; _part = Speed; _group = "World";
-            View = Add("view.distance", "View Distance", 1.2f, 0.7f, 3, "How far the ground, plants and creatures load in detail. Coarse ground reaches farther. Higher: less pop-in, but slower. Reloads the terrain.", 1.585f, unit: " m"); // times the game's own; shown as the distance that comes out of it
+            View = Add("view.distance", "View Distance", 1.2f, 0.7f, 3, "How far the ground, plants and creatures load in detail. Under water, Distance Fade closes the view there. Higher: less pop-in, but slower. The highest values are for screenshots: a third of the frame rate, and loading takes over a minute. Reloads the terrain.", 1.585f, unit: " m"); // times the game's own; shown as the distance that comes out of it
             View.Out = ViewDistance.Metres; View.In = ViewDistance.Times; View.Least = ViewDistance.Block;
+            FarThings = Add("view.far", "Far Objects", 500, 0, 1500, "How far away plants, corals and wrecks are shown as simple models, beyond the distance where the game loads the real ones. Shows above water only: under water, Distance Fade closes the view before them. 0: off.", 1.585f, true, " m");
+            FullMap = Flip("view.map", "Full Map Terrain", false, "Shows very simple terrain for the whole map in the distance. Under water it needs Distance Fade at 0 and clear water. Reloads the terrain.");
+            _part = "Water";
+            FarHaze = Times("fog.edge", "Distance Fade", "Under water, the water gets thicker right before the end of the loaded world, so that nothing pops into view. Follows View Distance. The view above water stays as it is. 0: none.", 3);
+            FarHazeFrom = Add("fog.edge.before", "Distance Fade Length", 10, 1, 300, "How many meters before the end of the loaded world the water starts to get thicker. Short: you see as far as possible, but in clear water the end can look like a wall. Long: softer.", 2, true, " m");
+            _part = Speed;
             Detail = Add("view.detail", "Distant Detail", 1, 1, 3, "How detailed faraway things look. Higher: slower. Reloads the terrain.", 2, unit: "x");
             FadeIn = Add("view.fade", "Fade-In Time", 1.5f, 0.2f, 5, "How long plants, props, creatures and terrain take to appear. Longer: they dissolve in slowly instead of popping up. The original game takes half a second.", 1.5f, unit: " s");
-            FarThings = Add("view.far", "Far Objects", 500, 0, 1500, "How far away plants, corals and wrecks are shown as simple models, beyond the distance where the game loads the real ones. 0: off, they only appear when the game loads them.", 1.585f, true, " m");
-            FullMap = Flip("view.map", "Full Map Terrain", false, "Shows very simple terrain for the whole map in the distance. Best with clear water. Reloads the terrain.");
             // What dims the view, all in one place: under water, by region, and in the air. The part of a preset each belongs to is the one it always had.
             _part = "Water"; _group = "Underwater";
             FogOn = Flip("fog", "Volumetric Water", true, "The water has a body: it swallows and scatters the light of every lamp and of the sun, cloudier in one place than in another. Off: the game's own fog.");
@@ -371,10 +393,8 @@ namespace Photic
             WaterClear = Times("clear", "Absorption Start Distance", "How far light travels before the water starts to absorb it.", 5);
             SunDepth = Times("sundepth", "Depth Darkening", "How quickly sunlight fades as you go deeper.", 10);
             _part = "Water";
-            FarHaze = Times("fog.edge", "Distance Fade", "A veil that hides the edge of the loaded world: it thickens faster and faster towards it, so that nothing pops into view. Follows View Distance and Far Objects. 0: none.", 3);
-            FarHazeFrom = Add("fog.edge.from", "Distance Fade Start", 0.5f, 0, 0.9f, "Where that veil starts, as a share of the distance up to which the world is loaded."); FarHazeFrom.Now = () => $"{ViewDistance.Edge * FarHazeFrom.Value:0} m";
             _group = "Turbidity by Region";
-            Regions = Add("fog.regions", "Differences Between Regions", 1, 0, 2, "How much the turbidity differs from region to region, such as clear shallows and murky creepvine forests. 0: the same everywhere. Higher: more than usual.", unit: "x");
+            Regions = Add("fog.regions", "Differences Between Regions", 1, 0, 2, "How much the turbidity differs from region to region, such as clear shallows and murky creepvine forests. 0: the same everywhere. Higher: more than usual. Each region has its own slider under More.", unit: "x");
             RegionFog.Make((key, name, level, help) => Tuned(key, name, level, 0.05f, 5, help));
             _part = "Sky"; _group = "Above Water";
             AirOn = Flip("air", "Realistic Haze and Mist", true, "A thin veil in the air and low mist on the sea that follow the time of day and the weather, with sunbeams and shadows in them. Needs Realistic Sky, Realistic Ocean and Volumetric Water. Off: the original game's even haze.");
@@ -385,11 +405,13 @@ namespace Photic
             AirMistHeight = Times("air.mist.height", "Sea Mist Height", "How high sea mist reaches. 1: a few metres, up to 25 at their thickest.", 3);
             AirOften = Add("air.mist.often", "Misty Days", 0.4f, 0, 1, "How often there is sea mist. It needs calm weather, best after a clear night, and never comes in wind. 0: never. 1: on most calm days.");
             AirVary = Add("air.vary", "Sea Mist Variation", 1, 0, 1.5f, "How uneven sea mist is: thicker and thinner areas, open spots, wisps close to the water. 0: a perfectly even layer.");
+            RainClouds = Times("air.rain.clouds", "Clouds Through Rain", "How well dark clouds show through the Rain Veil high in the sky. 0: an even grey. At the horizon rain hides them always.", 3);
             RainVeil = Times("air.rain", "Rain Veil", "How much rain hides the distance: a soft horizon in light rain, only a few hundred metres of sight in a storm. The veil of many drops lies over sea, sky and everything between them. 0: rain is only drops.", 3);
-            BankOn = Flip("air.bank", "Realistic Fog Banks", true, "Thick fog hides the islands from afar, in the colors of the sky behind them, dark at night. They come out of it slowly as you get closer. Off: the original game's domes of cloud.");
+            BankOn = Flip("air.bank", "Realistic Fog Banks", false /* TRIAL(T-125): on again once it no longer covers half the sky and the Aurora (gap-8) */, "A low bank of cloud hides the islands from afar, lit by sun, moon and sky. They come out of it slowly as you get closer. Off: the original game's domes of cloud.");
             BankMist = Times("air.bank.amount", "Fog Bank Density", "How thick the fog around the islands is. 0: the islands can be seen from far away.", 3);
             _part = "Water"; _group = "Indoors";
-            RoomsOn = Flip("air.rooms", "Realistic Indoor Air", true, "Bases, the Cyclops and the lifepod hold air with a faint haze, and through a window the water begins at the pane. Flooded rooms are as cloudy as the water outside, and pockets of air under water are as clear as the air at the surface. Off: as in the original game, no haze indoors, and the water seen through a window begins at your eyes.");
+            RoomsOn = Flip("air.rooms", "Realistic Indoor Air", true, "Bases, the Cyclops and the lifepod hold air with a faint haze, and through a window the water begins at the pane. Flooded rooms hold the water outside, a little murkier, and pockets of air under water are as clear as the air at the surface. Off: as in the original game, no haze indoors, and the water seen through a window begins at your eyes.");
+            RoomMurk = Times("air.rooms.murk", "Flooded Room Murk", "How much murkier flooded rooms are than the water outside, in its color. 0: the same as outside.", 5);
             RoomHaze = Times("air.rooms.haze", "Indoor Haze", "How thick the haze is in rooms with air. It shows most around lamps and in sunlight, and is always far thinner than any water. 0: perfectly clear air.");
             _part = null;
 
@@ -420,11 +442,18 @@ namespace Photic
             LightHue = Add("split.light.hue", "Highlight Tint Color", 35, 0, 360, "0: red, 60: yellow, 120: green, 180: cyan, 240: blue, 300: magenta.", whole: true);
             _group = "Effects";
             Bloom = Times("bloom", "Bloom", "Glow around bright objects. Needs Bloom in the game's own graphics options.", 5);
-            LensDirt = Times("dirt", "Lens Dirt", "Needs Lens Dirt in the game's own graphics options.", 5);
             Edges = Add("edges", "Vignette", 0, 0, 1, "Darkens the corners of the image.");
             Grain = Add("grain", "Film Grain", 0, 0, 1, "Fine moving grain, like film.", 1.5f);
             Sharpen = Add("sharpen", "Sharpening", 0, 0, 1, "Brings out fine detail.");
             DitherOn = Pick("dither", "Dithering", 1, "Very fine noise that hides color bands in smooth water and sky. Original: the game's own, coarser in the dark.", "Off", "On", "Original");
+            _group = "Lens";
+            FlareAbove = Pick("flare", "Lens Flares Above Water", 0 /* TRIAL: 1 (Natural) once lens-1 has shown it in the game */, "What the sun, lamps and strong glows do in a lens. Hidden sources give none. Natural: small and restrained. Anamorphic: long blue streaks, as in science fiction films. Science Fiction: streaks, many ghosts and a ring. Vintage: warm ghosts. Star: long rays. Not in Tone Mapping Original.", Flares.Names);
+            FlareStrength = Times("flare.strength", "Flare Strength, Above", "Strength of the flares above water.", 4); FlareLength = Times("flare.length", "Flare Length, Above", "Length of streaks and rays above water.", 4); FlareColor = Add("flare.color", "Flare Color, Above", 1, 0, 1.5f, "0: flares have the color of their light. Higher: more of the style's own colors."); FlareFrom = Add("flare.from", "Flare Threshold, Above", 1.5f, 0.3f, 8, "How bright something has to be to give a flare. Lower: more things do.", 2);
+            FlareBelow = Pick("flare.below", "Lens Flares Under Water", 0, "The same styles, for when you are under water.", Flares.Names);
+            FlareStrengthBelow = Times("flare.below.strength", "Flare Strength, Under Water", "Strength of the flares under water.", 4); FlareLengthBelow = Times("flare.below.length", "Flare Length, Under Water", "Length of streaks and rays under water.", 4); FlareColorBelow = Add("flare.below.color", "Flare Color, Under Water", 1, 0, 1.5f, "0: flares have the color of their light. Higher: more of the style's own colors."); FlareFromBelow = Add("flare.below.from", "Flare Threshold, Under Water", 1.5f, 0.3f, 8, "How bright something has to be to give a flare. Lower: more things do.", 2);
+            LensDirt = Times("dirt", "Lens Dirt", "How strongly dirt on the lens lights up in front of bright things. Needs Lens Dirt in the game's own graphics options.", 5);
+            DirtAbove = Pick("dirt.kind", "Kind of Dirt Above Water", 0, "Original: the game's own picture. Your Own: a picture from the folder \"lens dirt\" in Photic's settings folder.", Flares.Dirts); DirtBelow = Pick("dirt.kind.below", "Kind of Dirt Under Water", 0, "The same kinds, for when you are under water.", Flares.Dirts);
+            DirtPicture = Add("dirt.picture", "Your Own Dirt Picture", 1, 1, 20, "Which picture of the folder \"lens dirt\" is used, in the order of their names. PNG or JPG, black where the lens is clean.", whole: true);
             // How the picture gets onto this screen. Belongs to the player's screen and not to a look, so nothing of it is in presets.
             _tab = "HDR"; _group = "Output";
             Hdr = Pick("hdr", "HDR Output", 0, "On: an HDR screen gets a true HDR picture. Sun, lamps and lightning are brighter than white, and dark water has no color bands. While Windows has HDR switched off, the game shows an ordinary picture by itself. Off: always an ordinary picture.", "Off", "On"); Hdr.Cannot = () => HdrOutput.State;
@@ -436,28 +465,32 @@ namespace Photic
             HdrShine = Add("hdr.shine", "Highlights", 1, 0, 1, "How far bright light rises above white. 1: up to the peak of the screen. 0: not at all, as on an ordinary screen."); HdrShine.Now = () => $"up to {HdrOutput.Paper * Mathf.Pow(Mathf.Max(1, HdrOutput.Peak / HdrOutput.Paper), HdrShine):0} nits";
             HdrHud = Add("hdr.hud", "HUD Brightness", 1, 0.25f, 3, "Brightness of the HUD and the game's menus, compared with white. Lower it if they glare in dark places.", 1.585f, unit: "x"); HdrHud.Now = () => $"{HdrOutput.HudWhite:0} nits";
             foreach (var own in All) if (own.Tab == "HDR") { own.Local = true; if (own != Hdr) { own.Needs = Hdr; own.Cannot = () => HdrOutput.On ? null : "(Takes effect once HDR is running, see above.)"; } }
+            Hdr.Later = "needs restart"; Hdr.Waits = () => HdrOutput.On || HdrOutput.Get().Taken > 0 ? 0 : Hdr.Int == 1 ? 2 : 1;
             _tab = Speed; _group = "Upscaling";
             Upscaling = Pick("upscaling", "Upscaling", 0, "Draws the 3D world at a lower resolution and enlarges it with DLSS or FSR. Quality, Balanced and Performance are faster, in that order. Native: full resolution, with better edges. Auto: picks among these by itself to hold the target frame rate below.", "Off", "Native", "Quality", "Balanced", "Perform.", "Auto");
-            Upscaling.Local = true; Upscaling.Cannot = () => ExtraFiles.Note is string none ? none + " The page Extra Files helps you to get them." : null;
+            Upscaling.Local = true;
             TargetRate = Add("upscaling.target", "Target Frame Rate", 60, 30, 240, "For Auto: real frames per second to aim for, without generated ones. It goes to a lower resolution when this is not reached, and back up when there is room.", 1.5f, true, " fps"); TargetRate.Local = true;
-            UpscalingMethod = Pick("upscaler", "Upscaling Method", 0, "DLSS looks best and needs an NVIDIA RTX card. FSR works on every card with DirectX 12. Neither is part of Photic's download: the page Extra Files helps you to get them. Where DLSS can't run, FSR is used if its files are there.", "NVIDIA DLSS", "AMD FSR"); UpscalingMethod.Local = true; UpscalingMethod.Cannot = () => ExtraFiles.Note ?? (UpscalingMethod.Int == 0 && !Dlss.Works ? "DLSS " + Dlss.Why + ", so FSR is used." : UpscalingMethod.Int == 1 && !ExtraFiles.HasFsr ? "AMD's FSR files are missing (see the page Extra Files)." : null);
+            UpscalingMethod = Pick("upscaler", "Upscaling Method", 0, "DLSS looks best and needs an NVIDIA RTX card. FSR 3 is built in, works on every card with DirectX 12, and takes over where DLSS can't run. The page Extra Files helps you to get DLSS, or FSR 4 for a Radeon RX 6000 or newer.", "NVIDIA DLSS", "AMD FSR"); UpscalingMethod.Local = true; UpscalingMethod.Cannot = () => UpscalingMethod.Int == 0 && !Dlss.Works ? "DLSS " + Dlss.Why + ", so FSR is used." : null;
             Rebuild = Flip("rebuild", "Ray Reconstruction", false, "NVIDIA RTX cards, with DLSS upscaling on. A neural network cleans up the traced light instead of our own denoiser: finer lighting and reflections. Heavy on RTX 20 and 30 cards."); Rebuild.Local = true; Rebuild.Cannot = () => !Dlss.Works ? "No effect here: DLSS " + Dlss.Why + ". Our own denoiser is used." : !ExtraFiles.Has("nvngx_dlssd.dll") ? "No effect here: its file is missing (see the page Extra Files)." : !Dlss.CanRebuild ? "No effect here: this driver has no ray reconstruction." : Upscaling.Int == 0 || UpscalingMethod.Int == 1 ? "Needs DLSS upscaling to be on." : null;
-            FrameGeneration = Pick("framegen", "Frame Generation", 0, "Shows calculated frames between the real ones: smoother, but the game reacts a little later. FSR works on every card. 2x, 3x and 4x are the most it makes; never more than your screen can show. DLSS needs an RTX 40 series card or newer. Best above 60 real frames per second, usable from about 30. The numbers at the top of this window are counted at the screen. Off to on: after restarting the game.", "Off", "FSR 2x", "FSR 3x", "FSR 4x", "FSR Auto", "DLSS 2x"); FrameGeneration.Local = true; FrameGeneration.Cannot = () => FrameGeneration.Int == 0 ? null : FrameGen.Works ? FrameGeneration.Int == 5 && !FrameGen.CanNvidia ? (ExtraFiles.NvidiaCard && !(ExtraFiles.Has("nvngx_dlssg.dll") && ExtraFiles.HasDlss) ? "The files for DLSS frame generation are missing (see the page Extra Files), so FSR 2x is used." : "This card has no DLSS frame generation, so FSR 2x is used.") : null : "Frame generation " + FrameGen.Why + ".";
+            FrameGeneration = Pick("framegen", "Frame Generation", 0, "Shows calculated frames between the real ones: smoother, but the game reacts a little later. FSR works on every card. 2x, 3x and 4x are the most it makes; never more than your screen can show. DLSS needs an RTX 40 series card or newer. Best above 60 real frames per second, usable from about 30. The numbers at the top of this window are counted at the screen.", "Off", "FSR 2x", "FSR 3x", "FSR 4x", "FSR Auto", "DLSS 2x"); FrameGeneration.Local = true; FrameGeneration.Cannot = () => FrameGeneration.Int == 0 ? null : FrameGen.Works ? FrameGeneration.Int == 5 && !FrameGen.CanNvidia ? (ExtraFiles.NvidiaCard && !(ExtraFiles.Has("nvngx_dlssg.dll") && ExtraFiles.HasDlss) ? "The files for DLSS frame generation are missing (see the page Extra Files), so FSR 2x is used." : "This card has no DLSS frame generation, so FSR 2x is used.") : null : "Frame generation " + FrameGen.Why + ".";
             _group = "Graphics API";
             Pooled = Flip("memory.pool", "Smoother Loading", true, "Fewer short stops while new parts of the world load: small meshes share large blocks of graphics memory instead of each asking the driver for its own. Changes nothing in the picture."); Pooled.Local = true;
             DirectX12 = Flip("dx12", "DirectX 12", true, "Needed for everything in this mod. Off: the next start of the game uses DirectX 11 and the original graphics. Press F9 in the main menu to come back.");
             DirectX12.Local = true;
+            FrameGeneration.Later = DirectX12.Later = "needs restart"; FrameGeneration.Waits = () => FrameGen.Works ? 0 : FrameGeneration.Int == 0 ? 1 : FrameGen.Why.StartsWith("starts with") ? 2 : 0; DirectX12.Waits = () => DirectX12.On == (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D12) ? 1 : 2;
+            foreach (var s in new[] { View, FullMap }) { s.Later = "on closing"; s.Waits = () => Player.main != null && ViewDistance.Changed ? 2 : 1; } // the terrain loads again once the window is closed
             _group = "Ray Tracing";
-            Bounces = Add("bounces", "Max Light Bounces", 4, 1, 12, "Higher: more accurate indirect light, but slower. Path Traced only.", whole: true);
-            RaySize = Pick("rays.size", "Ray Resolution", 0, "Half: one traced point for four pixels, smoothed out over them. Full: one for every pixel, sharper but about three times as slow. With Ray Reconstruction on, Rays for Reconstruction counts instead.", "Half", "Full");
-            Rays = Add("rays", "Samples per Pixel", 1, 1, 8, "Higher: less noise, but much slower.", whole: true);
+            Bounces = Add("bounces", "Max Light Bounces", 4, 1, 12, "How often a ray of light is followed on. Below 4 the rest comes from a coarser memory of the light around you: faster, but less exact. Path Traced only.", whole: true);
+            RaySize = Pick("rays.grid", "Ray Resolution", 1, "Third: one traced point for nine pixels, smoothed out over them. At fewer than 1080 lines, for example with upscaling, it is the same as Half. Half: one for four pixels. Full: one for every pixel, sharper but about three times as slow as Half. With Ray Reconstruction on, every pixel gets one.", "Third", "Half", "Full");
+            Rays = Add("rays", "Rays per Pixel", 1, 1, 8, "Higher: less noise, but much slower.", whole: true);
             RayDistance = Add("ray.distance", "Ray Distance", 300, 10, 600, "How far rays look for light, shadows from bounced light and reflections. Lower: faster, but distant things give no light.", 1.0f, true, " m");
             BounceDistance = Add("ray.bounce", "Bounce Distance", 300, 5, 600, "The same for every further bounce of the light.", 1.0f, true, " m");
-            Brightest = Add("brightest", "Firefly Clamp", 60, 1, 500, "Limits single very bright rays. Lower: fewer sparkles, but less light from small bright objects.", 3);
-            FogFine = Pick("fog.fine", "Volumetric Resolution", 1, "How fine the grid is that cloudy water, light beams and silt are worked out in. High: sharper beams and shadows in the water, at about three times the cost.", "Low", "Medium", "High");
-            _group = "Denoising";
-            Smoothing = Add("smoothing", "Denoiser Strength", 5, 0, 7, "Higher: smoother, but less detail in the lighting. 0: off.", whole: true);
-            _group = "Temporal Accumulation";
+            Brightest = Add("brightest", "Bright Speck Limit", 60, 1, 500, "Limits single very bright rays. Lower: fewer sparkles, but less light from small bright objects.", 3);
+            FogFine = Pick("fog.fine", "Volumetric Water Detail", 1, "How fine the grid is that cloudy water, light beams and silt are worked out in. High: sharper beams and shadows in the water, at about three times the cost.", "Low", "Medium", "High");
+            WaterRate = Pick("water.rate", "Water Updates", 0, "How often moving silt and the indirect light in the water are worked out anew. Every second frame costs half as much.", "Every Frame", "Every 2nd Frame");
+            _group = "Noise";
+            Smoothing = Add("smoothing", "Noise Smoothing", 5, 0, 7, "Higher: smoother, but less detail in the lighting. 0: off.", whole: true);
+            _group = "Smoothing Over Time";
             MemoryLight = Add("memory.light", "Indirect Lighting Frames", 48, 1, 250, "Higher: less noise, but light changes take longer to show.", 2.4f, true);
             MemoryDirect = Add("memory.direct", "Direct Lighting Frames", 16, 1, 128, "Higher: less noise, but moving lights leave trails.", 2.5f, true);
             MemoryShine = Add("memory.shine", "Reflections", 32, 1, 128, "Higher: less noise, but reflections lag behind.", 2, true);
@@ -465,39 +498,39 @@ namespace Photic
             MemoryFog = Add("memory.fog", "Volumetric Lights", 8, 1, 64, "Higher: steadier light beams, but they trail behind moving lights.", 2.5f, true);
             MemoryGrid = Add("memory.grid", "Volumetric Indirect Light", 20, 2, 100, "Higher: steadier light in the water, but slower to update.", 2, true);
             QuickLight = Add("memory.quick", "Fast Light Changes", 1, 0, 3, "When lamps go out or night falls quickly, the averages above become short for a moment, so that the light keeps up. Higher: even shorter, with more noise. 0: off.");
-            foreach (var s in new[] { Mode, Matte, BaseOut, BaseIn, CraftOut, CraftIn, TankBend, BendRate, BendNet }) s.Part = Speed; FarThings.Part = FadeIn.Part = "Effects"; // shown on other pages; the last two are looks, which Original Effects changes
-            foreach (var s in new[] { GlowInner, SunSoft, Sparkle, EyesColor, ScalesColor, ReliefDepth, AirVary, Highlights, Adapt, Contrast, Gamma, Saturation, Red, Green, Blue, QuickLight }) s.Unit = "x"; // strengths with a scale of their own
+            foreach (var s in new[] { Mode, Matte, BaseOut, BaseIn, CraftOut, CraftIn, TankBend, BendRate, BendNet, WetGround }) s.Part = Speed; FarThings.Part = FadeIn.Part = "Effects"; // shown on other pages; the last two are looks, which Original Effects changes
+            foreach (var s in new[] { GlowInner, SunSoft, RayShine, Sparkle, EyesColor, ScalesColor, ReliefDepth, AirVary, Highlights, Adapt, Contrast, Gamma, Saturation, Red, Green, Blue, QuickLight }) s.Unit = "x"; // strengths with a scale of their own
             // Shares, and quantities whose size is known. The factors are those of the code that uses them.
-            foreach (var s in new[] { LampsFill, LavaAir, OtherWater, WarmWater, Float, SiltGround, BendCraft, BendBase, BendIn, CurveOn, CloudShadows, Storms, FarHazeFrom, Black }) { s.Unit = "%"; s.Per = 100; }
+            foreach (var s in new[] { LampsFill, LavaAir, OtherWater, WarmWater, Float, SiltGround, BendCraft, BendBase, BendIn, CurveOn, CloudShadows, Storms, Black }) { s.Unit = "%"; s.Per = 100; }
             foreach (var s in new[] { MemoryLight, MemoryDirect, MemoryShine, MemoryFog, MemoryGrid }) s.Unit = " frames"; MemoryCache.Unit = " samples"; DarkHue.Unit = LightHue.Unit = "°";
             void In(Setting s, string unit, float per) { s.Unit = unit; s.Per = per; }
-            In(CausticsRange, " m", 64); In(SunSize, "°", 1.6f); In(MoonSize, "°", 8); In(CloudHeight, " m", 2400); In(CloudSpeed, " m/s", 12.56f); // Sea.cs: half the width of the far net; Heavens.cs: twice the radius of sun and moon, 2.4 km, and 12 m/s along one side with 0.31 of it across
+            In(CausticsRange, " m", 64); In(SunSize, "°", 1.6f); In(MoonSize, "°", 8); In(PlanetSize, "°", 41); In(CloudHeight, " m", 2400); In(CloudSpeed, " m/s", 12.56f); // Sea.cs: half the width of the far net; Heavens.cs: twice the radius of sun, moon and the game's planet, 2.4 km, and 12 m/s along one side with 0.31 of it across
             // The few sliders each page shows at once. Everything else waits behind "More".
             foreach (var s in new[] {
-                RoomsOn, RoomHaze, View, Detail, FadeIn, FarThings, FullMap, Density, ClearZone, FarHaze, FarHazeFrom, Regions, AirAmount, RainVeil,
-                Mode, Sun, Night, OpenWater, Least, LampsAll, GlowOn, Glow, Bounced, Direct, Reflections, WaterLoss, SunDepth,
-                FogOn, Scatter, OwnGlow, FogSun, FogLight, FogLamps, SeaOn, WaveHeight, FloatOn, FoamOn, SeaFoam, Whitecaps, Wake, Spray, CausticsOn, Caustics, RaysOn, GodRays,
-                EyesOn, Eyes, ScalesOn, Scales, DustOn, Dust, DustLight, Kick, Silt, SiltThick, SiltSight, EffectsOn, FlatOn, Plumes, Bubbles, WetOn, WetStrength, ReliefOn, VaryOn, ReliefDepth,
+                RoomsOn, RoomHaze, RoomMurk, View, FarThings, FullMap, FarHaze, FarHazeFrom, Detail, FadeIn, Density, ClearZone, Regions, AirAmount, RainVeil,
+                Mode, Sun, Night, OpenWater, Least, LampsAll, GlowOn, Glow, Bounced, Direct, Reflections, WaterLoss,
+                FogOn, Scatter, OwnGlow, FogSun, FogLight, FogLamps, SeaOn, WaveHeight, FloatOn, FloatBack, PoolsOn, FoamOn, SeaFoam, Whitecaps, Wake, Spray, CausticsOn, Caustics, RaysOn, GodRays,
+                EyesOn, Eyes, ScalesOn, Scales, DustOn, Dust, DustLight, Kick, Silt, SiltSight, EffectsOn, FlatOn, MaskOn, Plumes, Bubbles, WetOn, WetStrength, ReliefOn, VaryOn, ReliefDepth,
                 GlassOn, MirrorIn, MirrorOut, Worn, BendOn, BendCraft, BendBase, BendIn, BaseOut, BaseIn, CraftOut, CraftIn, TankBend,
                 SkyOn, SkyBright, SunsetColor, SunSize, AirOn, AirMist, AirOften, AirBeams, BankOn, CloudCover, CloudChange, Rain, Storms, Lightning, Stars, Galaxy, PlanetSize, MoonSize,
-                Brightness, ToneMapping, Contrast, Gamma, Shadows, Adapt, Saturation, Vibrance, Warmth, Tint, Bloom, Edges, Grain, Sharpen,
+                Brightness, ToneMapping, Contrast, Gamma, Shadows, Adapt, Saturation, Vibrance, Warmth, Tint, Bloom, Edges, Grain, Sharpen, FlareAbove, FlareBelow, LensDirt, DirtAbove, DirtBelow,
                 Upscaling, TargetRate, UpscalingMethod, Rebuild, FrameGeneration, Pooled, DirectX12, RaySize, Rays, Bounces, FogFine, Smoothing }) s.Leading = true;
             foreach (var s in All) if (s.Tab == "HDR") s.Leading = true;
-            foreach (var p in Own.Values) foreach (string was in p.Keys.ToList()) { string key = was; float v = Rescale(ref key, p[was], OwnFormat); p.Remove(was); p[key] = v; }
             // A slider whose switch is off is shown dimmed.
             void Under(Setting on, params Setting[] all) { foreach (var s in all) s.Needs = on; }
-            foreach (var s in new[] { Reflections, Sparkle, Matte, GlassOn, Bounces, Rays, Rebuild }) s.NeedsRays = true;
+            foreach (var s in new[] { Reflections, RayShine, Sparkle, Matte, GlassOn, Bounces, Rays, Rebuild }) s.NeedsRays = true;
             Under(GlowOn, LampsFill, GlowInner, Glow, GlowBase, GlowVehicle, GlowInside, GlowPlant, GlowPainted, GlowCreature, GlowHologram, GlowOther);
             Under(EyesOn, Eyes, EyesColor, EyesSpread); Under(ScalesOn, Scales, ScalesColor, ScalesFar);
-            Under(RoomsOn, RoomHaze); Under(FogOn, RoomsOn, Regions, DeepColor, Density, ClearZone, FarHaze, FarHazeFrom, Scatter, OwnGlow, FogSun, FogLight, FogLamps, FogGlow, LavaAir, SunShadows, SeeThrough, FogFine, LowWater, DustOn, RaysOn, Kick, KickTime, Silt, EffectsOn, Plumes, Bubbles); Under(Silt, SiltThick, SiltGround, SiltWisps, SiltSight, SiltSwirl, SiltRise, SiltJets, SiltCreatures); Under(EffectsOn, EffectsBright, FlatOn); Under(FlatOn, FlatWater, FlatMask);
-            Under(GlassOn, MirrorIn, MirrorOut, BendOn, Worn); Under(Worn, WornWave, WornRough, WornSmudge, WornScratch, WornMarks, WornDust); Under(BendOn, BaseOut, BaseIn, CraftOut, CraftIn, TankBend, BendRate, BendFar, BendThrough, BendThroughFar, BendPlants, BendNet, BendCraft, BendBase, BendIn, CurveOn); Under(SeaOn, WaveHeight, FloatOn, RefractOn, WindowOn, CrestsOn, FoamOn, Whitecaps, SeaFoam, FoamThick, FoamOld, FoamBubbles, FoamShade, ShoreFoam, Streaks, HullFoam, Trail, Wake, Spray, LensEdge, SeaGlitter, CausticsOn, RaysOn);
-            Under(FloatOn, Float); Under(WetOn, WetStrength, WetTime); Under(ReliefOn, ReliefDepth, ReliefDark, ReliefFine);
-            Under(CausticsOn, Caustics, CausticsRange);
+            Under(RoomsOn, RoomHaze, RoomMurk); Under(FogOn, RoomsOn, Regions, DeepColor, Density, ClearZone, FarHaze, FarHazeFrom, Scatter, OwnGlow, FogSun, FogLight, FogLamps, FogBare, FogGlow, LavaAir, SunShadows, SeeThrough, FogFine, DustOn, RaysOn, Kick, KickTime, Silt, EffectsOn, Plumes, Bubbles); Under(Silt, SiltThick, SiltGround, SiltWisps, SiltBillows, SiltFine, SiltSight, SiltSwirl, SiltRise, SiltJets, SiltCreatures); Under(EffectsOn, EffectsBright, FlatOn); Under(FlatOn, FlatWater, FlatSmoke, FlatBits, MaskOn); Under(MaskOn, FlatMask, MaskTime);
+            Under(GlassOn, MirrorIn, MirrorOut, BendOn, Worn); Under(Worn, WornWave, WornRough, WornSmudge, WornScratch, WornMarks, WornDust); Under(BendOn, BaseOut, BaseIn, CraftOut, CraftIn, TankBend, BendRate, BendFar, BendPlants, BendNet, BendCraft, BendBase, BendIn, CurveOn); Under(SeaOn, WaveHeight, FloatOn, RefractOn, WindowOn, CrestsOn, FoamOn, Whitecaps, SeaFoam, FoamThick, FoamOld, FoamBubbles, FoamShade, ShoreFoam, Streaks, HullFoam, Trail, Wake, Spray, LensEdge, SeaGlitter, CausticsOn, RaysOn);
+            Under(FlareAbove, FlareStrength, FlareLength, FlareColor, FlareFrom); Under(FlareBelow, FlareStrengthBelow, FlareLengthBelow, FlareColorBelow, FlareFromBelow); Under(EffectsOn, SmokeShade);
+            Under(FloatOn, Float, FloatBack); Under(WetOn, WetStrength, WetTime, WetGround); Under(PoolsOn, PoolRipples, PoolNet); Under(ReliefOn, ReliefDepth, ReliefDark, ReliefFine);
+            Under(CausticsOn, Caustics, CausticsRange, CausticsDepth, CausticsDeep);
             Under(RaysOn, GodRays, LowRays);
             Under(DustOn, Dust, DustLight, DustDark);
             Under(Bubbles, BubbleLight);
-            Under(AirOn, AirAmount, AirHeight, AirBeams, RainVeil, AirMist, AirMistHeight, AirOften, AirVary, AirChange, AirLamps, BankOn); Under(BankOn, BankMist);
-            Under(PlanetPath, PlanetDays); Under(SkyOn, AirOn, PlanetPath, SkyBright, SkyAir, SkyHaze, SunsetColor, SunSize, CloudCover, CloudDense, CloudBase, CloudHeight, CloudSize, CloudSpeed, CloudBright, CloudThin, CloudShadows, Stars, Galaxy, PlanetSize, PlanetBright, MoonSize, Lightning);
+            Under(AirOn, AirAmount, AirHeight, AirBeams, RainVeil, RainClouds, AirMist, AirMistHeight, AirOften, AirVary, AirChange, AirLamps, BankOn); Under(BankOn, BankMist);
+            Under(PlanetPath, PlanetDays); Under(SkyOn, AirOn, PlanetPath, SkyBright, SkyAir, SkyHaze, SunsetColor, SunSize, CloudCover, CloudDense, CloudBase, CloudHeight, CloudSize, CloudSpeed, CloudBright, CloudThin, CloudShadows, Stars, Galaxy, PlanetSize, PlanetBright, MoonSize, Lightning, BoltBright);
         }
         /// How much denser water is than air, for light. Never below 1: then nothing bends.
         public static float Dense => Mathf.Clamp(WaterDense / Mathf.Max(AirDense, 0.01f), 1, 2.5f);
@@ -508,7 +541,7 @@ namespace Photic
         public static bool Bends(Setting way) => BendOn.On && way.Int > 0 && Pane(StrengthOf(way)) > 1.002f;
         public static Setting[] Panes => new[] { BaseOut, BaseIn, CraftOut, CraftIn, TankBend };
         /// Eight tenths of the game's thickness, with its clear zone: one sees about a fifth farther. The slider shows this as 1.
-        public const float NormalThickness = 0.8f; private const float BeforeThickness = 0.1986f, Thickness3 = 0.7f, Was = BeforeThickness / Thickness3; // Thickness3: what 1 was in the formats 3 to 5; Was: from numbers of format 2 to those, and for looks tuned in them
+        public const float NormalThickness = 0.8f;
         public const float NormalBeams = 0.2f; // of the strength the beams were first tuned with. The slider shows this as 1: at noon about as strong as the original's, up to twice in green water
         public const float NormalNet = 0.6f; // likewise for the net of sunlight: its spread on sand is then about 0.8 of the original's at noon, up to 1.4 at a low sun
         public const float NormalGlow = 25; // likewise for glowing things
@@ -516,48 +549,51 @@ namespace Photic
         public static float Now(Setting s, float night) => Mathf.Lerp(1, Night, night) * s;
 
         // ---- Presets ----
-        private const float AtOnce = 0.001f; // fog right from the eye on. Not 0: that was the default in the format these numbers are written in, and becomes the default of today
         private static readonly Dictionary<string, Dictionary<string, float>> Own = new Dictionary<string, Dictionary<string, float>>(StringComparer.OrdinalIgnoreCase)
         {
             ["Standard"] = new Dictionary<string, float>(),
-            ["Dark and Spooky"] = new Dictionary<string, float> { ["least"] = 0, ["sea.caustics"] = 1 / NormalNet, ["fog.sun.low"] = 0, ["fog.edge"] = 0, ["fog.regions"] = 0, ["openwater"] = 0.25f, ["night"] = 0.6f, ["sundepth"] = 2.5f, ["fog.amount"] = 5 * Was, ["fog.deep"] = 0, ["sea.rays"] = 5, ["sea.rays.low"] = 2, ["fog.clear"] = 0.4f, ["fog.scatter"] = 0.7f, ["fog.even"] = 0.25f, ["adapt"] = 0.3f, ["contrast"] = 1.1f, ["gamma"] = 1.15f, ["edges"] = 0.35f, ["saturation"] = 0.85f },
-            ["Black Water"] = new Dictionary<string, float> { ["least"] = 0, ["glass.worn"] = 1.6f, ["fog.own"] = 0.15f, ["openwater"] = 0.03f, ["night"] = 0.05f, ["sun"] = 0.5f, ["sundepth"] = 6, ["loss"] = 1.5f, ["fog.amount"] = 17.6f * Was, ["fog.deep"] = 0, ["sea.rays"] = 5, ["sea.rays.low"] = 2, ["fog.clear"] = 0.1f, ["fog.scatter"] = 0.4f, ["fog.even"] = 0.04f, ["fog.lamps"] = 3, ["adapt"] = 0, ["gamma"] = 1.25f, ["black"] = 0.015f, ["edges"] = 0.6f, ["saturation"] = 0.7f },
-            ["Clear Water"] = new Dictionary<string, float> { ["glass.worn"] = 0.6f, ["fog.amount"] = 0.5f * Was, ["fog.deep"] = 0, ["sea.rays"] = 5, ["sea.rays.low"] = 2, ["fog.clear"] = 1, ["loss"] = 0.6f, ["sundepth"] = 0.6f, ["brightness"] = 1.1f, ["saturation"] = 1.1f },
-            [OriginalFog] = new Dictionary<string, float> { ["air.rooms"] = 0, ["fog.edge"] = 0, ["fog.regions"] = 0, ["fog.other"] = 0, ["fog.amount"] = 1 / Thickness3, ["fog.clear"] = 1 },
+            ["Dark and Spooky"] = new Dictionary<string, float> { ["least"] = 0, ["fog.lava"] = 0.01f, ["sea.caustics"] = 1 / NormalNet, ["fog.edge"] = 0, ["fog.regions"] = 0, ["openwater"] = 0.25f, ["night"] = 0.6f, ["sundepth"] = 2.5f, ["fog.amount"] = 1.24125f, ["fog.deep"] = 0, ["sea.rays"] = 5, ["sea.rays.low"] = 2, ["fog.clear"] = 0.4f, ["fog.scatter"] = 0.7f, ["fog.even"] = 0.25f, ["adapt"] = 0.3f, ["contrast"] = 1.1f, ["gamma"] = 1.15f, ["edges"] = 0.35f, ["saturation"] = 0.85f },
+            ["Black Water"] = new Dictionary<string, float> { ["least"] = 0, ["fog.lava"] = 0.01f, ["glass.worn"] = 1.6f, ["fog.own"] = 0.15f, ["openwater"] = 0.03f, ["night"] = 0.05f, ["sun"] = 0.5f, ["sundepth"] = 6, ["loss"] = 1.5f, ["fog.amount"] = 4.3692f, ["fog.deep"] = 0, ["sea.rays"] = 5, ["sea.rays.low"] = 2, ["fog.clear"] = 0.1f, ["fog.scatter"] = 0.4f, ["fog.even"] = 0.04f, ["fog.lamps"] = 3, ["adapt"] = 0, ["gamma"] = 1.25f, ["black"] = 0.015f, ["edges"] = 0.6f, ["saturation"] = 0.7f },
+            ["Clear Water"] = new Dictionary<string, float> { ["glass.worn"] = 0.6f, ["fog.amount"] = 0.124125f, ["fog.deep"] = 0, ["sea.rays"] = 5, ["sea.rays.low"] = 2, ["fog.clear"] = 1, ["loss"] = 0.6f, ["sundepth"] = 0.6f, ["brightness"] = 1.1f, ["saturation"] = 1.1f },
+            [OriginalFog] = new Dictionary<string, float> { ["sea.rays"] = 1, ["air.rooms"] = 0, ["fog.edge"] = 0, ["fog.regions"] = 0, ["fog.other"] = 0, ["fog.amount"] = 1.25f, ["fog.clear"] = 1 },
             // Made for the trailer. Working names.
-            ["Golden Hour"] = new Dictionary<string, float> { ["tonemap"] = 2, ["brightness"] = 1.2f, ["sky.sunset"] = 0.8f, ["sky.haze"] = 1.6f, ["sea.rays"] = 8, ["sea.rays.low"] = 2, ["split.dark"] = 0.25f, ["split.dark.hue"] = 215, ["split.light"] = 0.4f, ["split.light.hue"] = 35, ["temperature"] = 0.1f, ["bloom"] = 1.2f, ["fog.clear"] = AtOnce, ["fog.amount"] = 1.3f * Was, ["fog.deep"] = 0 },
-            ["Lagoon"] = new Dictionary<string, float> { ["fog.amount"] = 0.5f * Was, ["fog.deep"] = 0, ["sea.rays"] = 5, ["sea.rays.low"] = 2, ["fog.clear"] = 1, ["loss"] = 0.6f, ["sundepth"] = 0.6f, ["brightness"] = 1.1f, ["saturation"] = 1.05f, ["vibrance"] = 0.2f, ["sea.caustics"] = 1.5f, ["sharpen"] = 0.15f },
-            ["Moonlit"] = new Dictionary<string, float> { ["night"] = 1.8f, ["sky.stars"] = 1.6f, ["glow.all"] = 1.4f, ["split.dark"] = 0.3f, ["split.dark.hue"] = 215 },
-            ["Midnight Zone"] = new Dictionary<string, float> { ["least"] = 0, ["fog.own"] = 0.3f, ["openwater"] = 0.05f, ["night"] = 0.08f, ["sundepth"] = 4, ["fog.clear"] = AtOnce, ["fog.amount"] = 1.2f * Was, ["fog.deep"] = 0, ["sea.rays"] = 5, ["sea.rays.low"] = 2, ["fog.scatter"] = 0.6f, ["fog.even"] = 0.1f, ["fog.lamps"] = 0.6f, ["glow.all"] = 1.6f, ["adapt"] = 0.3f, ["gamma"] = 1.1f, ["black"] = 0.005f, ["edges"] = 0.4f, ["split.dark"] = 0.25f, ["split.dark.hue"] = 220 },
-            ["Silt Out"] = new Dictionary<string, float> { ["least"] = 0, ["openwater"] = 0.25f, ["night"] = 0.3f, ["sundepth"] = 2.5f, ["fog.clear"] = AtOnce, ["fog.amount"] = 5 * Was, ["fog.deep"] = 0, ["sea.rays"] = 5, ["sea.rays.low"] = 2, ["fog.scatter"] = 0.8f, ["fog.even"] = 0.25f, ["fog.lamps"] = 2.5f, ["adapt"] = 0.3f, ["contrast"] = 1.05f, ["edges"] = 0.35f, ["saturation"] = 0.85f, ["kick"] = 3, ["kick.time"] = 60, ["silt.thick"] = 1.5f, ["silt.sight"] = 2 },
+            ["Golden Hour"] = new Dictionary<string, float> { ["tonemap"] = 2, ["brightness"] = 1.2f, ["sky.sunset"] = 2.285714f, ["sky.haze"] = 1.6f, ["sea.rays"] = 8, ["sea.rays.low"] = 2, ["split.dark"] = 0.25f, ["split.dark.hue"] = 215, ["split.light"] = 0.4f, ["split.light.hue"] = 35, ["temperature"] = 0.1f, ["bloom"] = 1.2f, ["fog.clear"] = 0, ["fog.amount"] = 0.322725f, ["fog.deep"] = 0 },
+            ["Lagoon"] = new Dictionary<string, float> { ["fog.amount"] = 0.124125f, ["fog.deep"] = 0, ["sea.rays"] = 5, ["sea.rays.low"] = 2, ["fog.clear"] = 1, ["loss"] = 0.6f, ["sundepth"] = 0.6f, ["brightness"] = 1.1f, ["saturation"] = 1.05f, ["vibrance"] = 0.2f, ["sea.caustics"] = 1.5f, ["sharpen"] = 0.15f },
+            ["Moonlit"] = new Dictionary<string, float> { ["sea.rays"] = 1, ["night"] = 1.8f, ["sky.stars"] = 1.6f, ["glow.all"] = 1.4f, ["split.dark"] = 0.3f, ["split.dark.hue"] = 215 },
+            ["Midnight Zone"] = new Dictionary<string, float> { ["least"] = 0, ["fog.own"] = 0.3f, ["openwater"] = 0.05f, ["night"] = 0.08f, ["sundepth"] = 4, ["fog.clear"] = 0, ["fog.amount"] = 0.2979f, ["fog.deep"] = 0, ["sea.rays"] = 5, ["sea.rays.low"] = 2, ["fog.scatter"] = 0.6f, ["fog.even"] = 0.1f, ["fog.lamps"] = 0.6f, ["glow.all"] = 1.6f, ["adapt"] = 0.3f, ["gamma"] = 1.1f, ["black"] = 0.005f, ["edges"] = 0.4f, ["split.dark"] = 0.25f, ["split.dark.hue"] = 220 },
+            ["Silt Out"] = new Dictionary<string, float> { ["least"] = 0, ["openwater"] = 0.25f, ["night"] = 0.3f, ["sundepth"] = 2.5f, ["fog.clear"] = 0, ["fog.amount"] = 1.24125f, ["fog.deep"] = 0, ["sea.rays"] = 5, ["sea.rays.low"] = 2, ["fog.scatter"] = 0.8f, ["fog.even"] = 0.25f, ["fog.lamps"] = 2.5f, ["adapt"] = 0.3f, ["contrast"] = 1.05f, ["edges"] = 0.35f, ["saturation"] = 0.85f, ["kick"] = 3, ["kick.time"] = 60, ["silt.thick"] = 1.25f, ["silt.sight"] = 2 },
             // Different styles, as starting points for the player's own.
-            ["Cinematic"] = new Dictionary<string, float> { ["tonemap"] = 2, ["brightness"] = 1.25f, ["split.dark"] = 0.35f, ["split.dark.hue"] = 200, ["split.light"] = 0.3f, ["split.light.hue"] = 35, ["grain"] = 0.12f, ["edges"] = 0.3f, ["bloom"] = 1.2f, ["fog.clear"] = AtOnce, ["fog.amount"] = 1.6f * Was, ["fog.deep"] = 0, ["sea.rays"] = 5, ["sea.rays.low"] = 2, ["fog.lamps"] = 1.3f },
-            ["Vibrant"] = new Dictionary<string, float> { ["vibrance"] = 0.45f, ["saturation"] = 1.08f, ["contrast"] = 1.06f, ["brightness"] = 1.1f, ["fog.amount"] = 0.7f * Was, ["fog.deep"] = 0, ["sea.rays"] = 5, ["sea.rays.low"] = 2, ["fog.clear"] = 0.5f, ["loss"] = 0.8f, ["sea.caustics"] = 1.3f, ["sharpen"] = 0.2f },
-            ["Dreamy"] = new Dictionary<string, float> { ["tonemap"] = 3, ["bloom"] = 2.2f, ["temperature"] = 0.2f, ["shadows"] = 0.35f, ["contrast"] = 0.94f, ["split.dark"] = 0.3f, ["split.dark.hue"] = 265, ["split.light"] = 0.25f, ["split.light.hue"] = 45, ["fog.clear"] = AtOnce, ["fog.amount"] = 2 * Was, ["fog.deep"] = 0, ["sea.rays"] = 8, ["sea.rays.low"] = 2, ["dust"] = 1.5f },
-            ["Documentary"] = new Dictionary<string, float> { ["glass.worn"] = 1.5f, ["tonemap"] = 3, ["saturation"] = 0.85f, ["vibrance"] = -0.15f, ["loss"] = 1.3f, ["sundepth"] = 1.4f, ["glow.all"] = 0.6f, ["bloom"] = 0.5f, ["dust"] = 1.6f, ["fog.clear"] = AtOnce, ["fog.amount"] = 2.5f * Was, ["fog.deep"] = 0, ["sea.rays"] = 5, ["sea.rays.low"] = 2, ["sharpen"] = 0.25f },
-            ["Storm"] = new Dictionary<string, float> { ["sky.rain"] = 0.7f, ["weather.storms"] = 0, ["sea.spray"] = 1.5f, ["cloud.cover"] = 0.95f, ["cloud.change"] = 0.1f, ["cloud.density"] = 2.2f, ["cloud.base"] = 700, ["cloud.height"] = 1.4f, ["cloud.speed"] = 4, ["cloud.shadows"] = 1, ["sky.haze"] = 3, ["sea.height"] = 2.4f, ["sea.foam"] = 1.8f, ["saturation"] = 0.85f, ["temperature"] = -0.1f },
-            ["Neon"] = new Dictionary<string, float> { ["least"] = 0, ["glow.all"] = 2.2f, ["night"] = 0.5f, ["openwater"] = 0.5f, ["bloom"] = 1.8f, ["vibrance"] = 0.5f, ["contrast"] = 1.12f, ["split.dark"] = 0.4f, ["split.dark.hue"] = 255, ["fog.glow"] = 1.6f },
-            ["Old Film"] = new Dictionary<string, float> { ["tonemap"] = 4, ["curve.toe"] = -0.5f, ["curve.start"] = 0.3f, ["curve.color"] = 0, ["saturation"] = 0, ["split.dark"] = 0.35f, ["split.dark.hue"] = 30, ["split.light"] = 0.3f, ["split.light.hue"] = 42, ["grain"] = 0.55f, ["edges"] = 0.55f, ["contrast"] = 1.1f },
+            ["Cinematic"] = new Dictionary<string, float> { ["tonemap"] = 2, ["brightness"] = 1.25f, ["split.dark"] = 0.35f, ["split.dark.hue"] = 200, ["split.light"] = 0.3f, ["split.light.hue"] = 35, ["grain"] = 0.12f, ["edges"] = 0.3f, ["bloom"] = 1.2f, ["fog.clear"] = 0, ["fog.amount"] = 0.3972f, ["fog.deep"] = 0, ["sea.rays"] = 5, ["sea.rays.low"] = 2, ["fog.lamps"] = 1.3f },
+            ["Vibrant"] = new Dictionary<string, float> { ["vibrance"] = 0.45f, ["saturation"] = 1.08f, ["contrast"] = 1.06f, ["brightness"] = 1.1f, ["fog.amount"] = 0.173775f, ["fog.deep"] = 0, ["sea.rays"] = 5, ["sea.rays.low"] = 2, ["fog.clear"] = 0.5f, ["loss"] = 0.8f, ["sea.caustics"] = 1.3f, ["sharpen"] = 0.2f },
+            ["Dreamy"] = new Dictionary<string, float> { ["tonemap"] = 3, ["bloom"] = 2.2f, ["temperature"] = 0.2f, ["shadows"] = 0.35f, ["contrast"] = 0.94f, ["split.dark"] = 0.3f, ["split.dark.hue"] = 265, ["split.light"] = 0.25f, ["split.light.hue"] = 45, ["fog.clear"] = 0, ["fog.amount"] = 0.4965f, ["fog.deep"] = 0, ["sea.rays"] = 8, ["sea.rays.low"] = 2, ["dust"] = 1.5f },
+            ["Documentary"] = new Dictionary<string, float> { ["glass.worn"] = 1.5f, ["tonemap"] = 3, ["saturation"] = 0.85f, ["vibrance"] = -0.15f, ["loss"] = 1.3f, ["sundepth"] = 1.4f, ["glow.all"] = 0.6f, ["bloom"] = 0.5f, ["dust"] = 1.6f, ["fog.clear"] = 0, ["fog.amount"] = 0.620625f, ["fog.deep"] = 0, ["sea.rays"] = 5, ["sea.rays.low"] = 2, ["sharpen"] = 0.25f },
+            ["Storm"] = new Dictionary<string, float> { ["sea.rays"] = 1, ["sky.rain"] = 0.7f, ["weather.storms"] = 0, ["sea.spray"] = 1.5f, ["cloud.cover"] = 0.95f, ["cloud.change"] = 0.1f, ["cloud.density"] = 2.2f, ["cloud.base"] = 700, ["cloud.height"] = 1.4f, ["cloud.speed"] = 4, ["cloud.shadows"] = 1, ["sky.haze"] = 3, ["sea.height"] = 2.4f, ["sea.foam"] = 1.8f, ["saturation"] = 0.85f, ["temperature"] = -0.1f },
+            ["Neon"] = new Dictionary<string, float> { ["sea.rays"] = 1, ["least"] = 0, ["glow.all"] = 2.2f, ["night"] = 0.5f, ["openwater"] = 0.5f, ["bloom"] = 1.8f, ["vibrance"] = 0.5f, ["contrast"] = 1.12f, ["split.dark"] = 0.4f, ["split.dark.hue"] = 255, ["fog.glow"] = 1.6f },
+            ["Old Film"] = new Dictionary<string, float> { ["sea.rays"] = 1, ["tonemap"] = 4, ["curve.toe"] = -0.5f, ["curve.start"] = 0.3f, ["curve.color"] = 0, ["saturation"] = 0, ["split.dark"] = 0.35f, ["split.dark.hue"] = 30, ["split.light"] = 0.3f, ["split.light.hue"] = 42, ["grain"] = 0.55f, ["edges"] = 0.55f, ["contrast"] = 1.1f },
             // Only the lighting is new. Everything that has a switch goes back to the game's own.
-            [OriginalEffects] = new Dictionary<string, float> { ["least"] = 0, ["eyes"] = 0, ["scales"] = 0, ["sea.sunbend"] = 0, ["sea.total"] = 0, ["view.far"] = 0, ["view.distance"] = 1, ["relief"] = 0, ["ground.vary"] = 0, ["reflect.glass"] = 0, ["reflect.bend"] = 0, ["reflect.sparkle"] = 0, ["glow.on"] = 0, ["fog"] = 0, ["air.rooms"] = 0, ["fog.seethrough"] = 0, ["sea"] = 0, ["sea.float.on"] = 0, ["sea.foam.on"] = 0, ["sea.refract"] = 0, ["sea.window"] = 0, ["sea.crests"] = 0, ["sea.caustics.on"] = 0, ["sea.rays.on"] = 0, ["dust.on"] = 0, ["kick"] = 0, ["silt"] = 0, ["effects.light"] = 0, ["flat"] = 0, ["plumes"] = 0, ["bubbles"] = 0, ["wet"] = 0, ["sky"] = 0, ["air"] = 0, ["air.bank"] = 0, ["weather.storms"] = 0, ["tonemap"] = 0, ["view.fade"] = 0.5f },
+            [OriginalEffects] = new Dictionary<string, float> { ["least"] = 0, ["eyes"] = 0, ["scales"] = 0, ["sea.sunbend"] = 0, ["sea.total"] = 0, ["view.far"] = 0, ["view.distance"] = 1, ["relief"] = 0, ["ground.vary"] = 0, ["reflect.glass"] = 0, ["reflect.bend"] = 0, ["reflect.sparkle"] = 0, ["glow.on"] = 0, ["fog"] = 0, ["air.rooms"] = 0, ["fog.seethrough"] = 0, ["sea"] = 0, ["sea.float.on"] = 0, ["sea.foam.on"] = 0, ["sea.refract"] = 0, ["sea.window"] = 0, ["sea.crests"] = 0, ["sea.caustics.on"] = 0, ["sea.rays.on"] = 0, ["dust.on"] = 0, ["kick"] = 0, ["silt"] = 0, ["effects.light"] = 0, ["flat"] = 0, ["splash.fall"] = 0, ["plumes"] = 0, ["bubbles"] = 0, ["wet"] = 0, ["sky"] = 0, ["air"] = 0, ["air.bank"] = 0, ["weather.storms"] = 0, ["tonemap"] = 0, ["view.fade"] = 0.5f, ["flare"] = 0, ["flare.below"] = 0, ["dirt.kind"] = 0, ["dirt.kind.below"] = 0 },
         };
         // ---- Speed levels: what costs time without being a matter of taste. High is what everything is tuned with. ----
-        public const string Speed = "Speed"; public static readonly string[] Levels = { "Low", "Medium", "High", "Highest" };
+        public const string Speed = "Quality"; public static readonly string[] Levels = { "Low", "Medium", "High", "Highest" };
         private static readonly Dictionary<string, float>[] LevelValues =
         {
-            new Dictionary<string, float> { ["glass.base.out"] = 0, ["glass.base.in"] = 0, ["glass.craft.out"] = 0, ["glass.craft.in"] = 0, ["glass.tank"] = 0, ["glass.net"] = 0, ["reflect.matte"] = 0.3f, ["fog.fine"] = 0, ["bounces"] = 1, ["memory.light"] = 80 },
-            new Dictionary<string, float> { ["glass.base.out"] = 1, ["glass.base.in"] = 2, ["glass.craft.out"] = 1, ["glass.craft.in"] = 2, ["glass.tank"] = 2, ["glass.net"] = 0, ["reflect.matte"] = 0.15f, ["fog.fine"] = 0, ["bounces"] = 2, ["memory.light"] = 80 },
+            new Dictionary<string, float> { ["wet.ground"] = 0, ["glass.base.out"] = 0, ["glass.base.in"] = 0, ["glass.craft.out"] = 0, ["glass.craft.in"] = 0, ["glass.tank"] = 0, ["glass.net"] = 0, ["fog.fine"] = 0, ["bounces"] = 1, ["memory.light"] = 80, ["rays.grid"] = 0, ["water.rate"] = 1 },
+            new Dictionary<string, float> { ["glass.base.out"] = 2, ["glass.base.in"] = 2, ["glass.craft.out"] = 2, ["glass.craft.in"] = 2, ["glass.tank"] = 2, ["glass.net"] = 0, ["fog.fine"] = 0, ["bounces"] = 1, ["memory.light"] = 80, ["water.rate"] = 1 },
             new Dictionary<string, float>(),
-            new Dictionary<string, float> { ["rays.size"] = 1, ["fog.fine"] = 2, ["bounces"] = 6, ["glass.rate"] = 2, ["reflect.matte"] = 0.03f },
+            new Dictionary<string, float> { ["rays.grid"] = 2, ["fog.fine"] = 2, ["bounces"] = 6, ["glass.rate"] = 2, ["reflect.matte"] = 0.03f },
         };
+        /// The upscaling that goes with each level: only a suggestion in the menu, the player decides.
+        public static readonly int[] LevelUpscaling = { 4, 3, 2, 2 };
         private static IEnumerable<Setting> Levelled => All.Where(s => s.IsSpeed && s.Tab != "View Distance"); // a new view distance loads all terrain again, so no level touches it
         private static float InLevel(Setting s, int level) => LevelValues[level].TryGetValue(s.Key, out float v) ? v : s.Default;
-        /// The speed level in use, or -1 when single settings differ.
+        /// The quality level in use, or -1 when single settings differ.
         public static int Level
         {
             get { Compare(); return _off0 == 0 ? _near : -1; }
             set { foreach (var s in Levelled) s.Value = InLevel(s, value); }
         }
+        /// The one that differs least from what is set.
+        public static int Nearest { get { Compare(); return _near; } }
         private static int _near, _off0, _compared = -1; // the level with the fewest differences, and how many those are
         private static void Compare()
         {
@@ -565,7 +601,7 @@ namespace Photic
             foreach (int i in new[] { 2, 1, 0, 3 }) { int n = Levelled.Count(s => Differs(s, InLevel(s, i))); if (n < _off0) { _off0 = n; _near = i; } }
         }
         private static bool Differs(Setting s, float v) => Mathf.Abs(s.Value - v) > 1e-4f * (s.Max - s.Min);
-        /// What the preset or the nearest speed level says for a setting. "Reset" goes back to this.
+        /// What the preset or the nearest quality level says for a setting. "Reset" goes back to this.
         public static float Normal(Setting s) { if (s.Local) return s.Default; if (s.Tab == "View Distance" && s.IsSpeed) return Own.TryGetValue(Current, out var own) && own.TryGetValue(s.Key, out float v) ? v : s.Default; if (!s.IsSpeed) return s.Base; Compare(); return InLevel(s, _near); }
         /// Whether the player moved it away from there.
         public static bool Moved(Setting s) => Differs(s, Normal(s));
@@ -588,8 +624,7 @@ namespace Photic
             if (!Own.TryGetValue(preset, out var all))
             {
                 all = new Dictionary<string, float>();
-                int format = 1;
-                try { foreach (var l in File.ReadAllLines(Path.Combine(PresetFolder, preset + ".txt"))) { int at = l.LastIndexOf('='); if (at > 0 && float.TryParse(l.Substring(at + 1).Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out float v)) { string key = l.Substring(0, at).Trim(); if (key == "format") format = (int)v; v = Rescale(ref key, v, format); all[key] = v; } } }
+                try { foreach (var l in File.ReadAllLines(Path.Combine(PresetFolder, preset + ".txt"))) { int at = l.LastIndexOf('='); if (at > 0 && float.TryParse(l.Substring(at + 1).Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out float v)) all[l.Substring(0, at).Trim()] = v; } }
                 catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { Plugin.Log.LogWarning(e.Message); }
             }
             return s => (all.TryGetValue(s.Key, out float v) ? v : s.Default) * s.Means;
@@ -618,6 +653,14 @@ namespace Photic
             else if (!Read(Path.Combine(PresetFolder, preset + ".txt"))) return;
             Current = preset; Settle();
         }
+        /// Everything the menu can change at one moment, for Undo.
+        public sealed class Moment { internal float[] Values, Bases; internal string Name; internal bool Changed; internal KeyValuePair<string, float>[] Glow; }
+        public static Moment Now() => new Moment { Values = All.Select(s => s.Value).ToArray(), Bases = All.Select(s => s.Base).ToArray(), Name = Current, Changed = Changed, Glow = GlowStrengths.Own.ToArray() };
+        public static void Back(Moment m)
+        {
+            for (int i = 0; i < m.Values.Length; i++) { All[i].Value = m.Values[i]; All[i].Base = m.Bases[i]; }
+            GlowStrengths.ClearOwn(); foreach (var g in m.Glow) GlowStrengths.SetOwn(g.Key, g.Value); Current = m.Name; _presetVersion = m.Changed ? Version - 1 : Version;
+        }
         private static void Settle() { foreach (var s in All) s.Base = s.Value; _presetVersion = Version; }
         /// Returns an error to show, or null.
         public static string Save(string preset)
@@ -641,39 +684,9 @@ namespace Photic
             catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { Plugin.Log.LogWarning(e.Message); return e.Message; }
         }
         /// Goes up when a saved number gets another meaning. Files say which one they were written in; those without a line for it are 1.
-        private const int Format = 6;
-        private const int OwnFormat = 3; // the one the numbers of the built-in presets above are written in
-        /// Numbers that got another meaning: since which format, the old name and the new one, the old default, and the factor from an old number to a new one.
-        /// A number at the old default becomes the default of today, all others are multiplied, so they look as before. Rows of one setting stand in order of time.
-        private static readonly (int Since, string Was, string Key, float Default, float Times)[] Rescaled = new (int Since, string Was, string Key, float Default, float Times)[]
-        {
-            (2, "fog.density", "fog.amount", float.NaN, 1 / BeforeThickness), // these two had other names, so their format doesn't matter
-            (2, "glow", "glow.all", float.NaN, 1 / NormalGlow),
-            (2, "sea.wake", "sea.wake", 1, 0.5f), // what looked right at 2 is 1 now, and new for everybody who had the standard
-            (3, "fog.amount", "fog.amount", 1, Was), // 1 was a fifth of the game's thickness, and one saw much too far
-            (3, "sea.rays", "sea.rays", 1, 1 / 0.8f),
-            (4, "skin.depth", "skin.depth", 0.05f, 100), // metres before
-            (4, "sea.caustics.range", "sea.caustics.range", 2, 1 / 2f),
-            (4, "relief.dark", "relief.dark", 0.6f, 1 / 0.6f),
-            (4, "sky.sunset", "sky.sunset", 0.35f, 1 / 0.35f),
-            (5, "silt.thick", "silt.thick", 1.2f, 1 / 1.2f),
-            (5, "fog.in.river", "fog.in.river", 1.85f, 1), // two defaults of one evening
-            (6, "fog.clear", "fog.clear", 0, 1),
-            (6, "fog.amount", "fog.amount", 1, Thickness3 / NormalThickness),
-        }.Concat(RegionFog.Levels.Select(l => (5, l.Key, l.Key, l.Level, 1 / l.Level))).ToArray();
-        private static float Rescale(ref string key, float v, int format)
-        {
-            foreach (var r in Rescaled)
-            {
-                if (format >= r.Since || key != r.Was) continue; key = r.Key;
-                if (Mathf.Abs(v - r.Default) < 1e-5f) { string now = key; return All.Find(s => s.Key == now).Default; }
-                v *= r.Times;
-            }
-            return v;
-        }
         private static List<string> Lines(string preset, bool local = false)
         {
-            var lines = new List<string> { "# Photic settings. Each line: name = value.", "format = " + Format, "preset = " + preset };
+            var lines = new List<string> { "# Photic settings. Each line: name = value.", "preset = " + preset };
             foreach (var s in All) if (local || !s.Local) lines.Add(s.Key + " = " + s.Value.ToString("R", CultureInfo.InvariantCulture));
             foreach (var t in GlowStrengths.Own) lines.Add("thing " + t.Key + " = " + t.Value.ToString("R", CultureInfo.InvariantCulture));
             return lines;
@@ -713,7 +726,7 @@ namespace Photic
             }
             catch (Exception e) when (e is FormatException || e is InvalidDataException || e is IOException || e is ArgumentException) { return wrong; }
             var lines = text.Split('\n'); var title = lines.FirstOrDefault(l => l.StartsWith("preset = "));
-            if (title == null || !lines.Any(l => l.StartsWith("mode = ") || l.StartsWith(Mode.Key + " = "))) return wrong;
+            if (title == null || !lines.Any(l => l.StartsWith(Mode.Key + " = "))) return wrong;
             string wanted = CleanName(title.Substring(9)); if (wanted.Length == 0) wanted = "Imported";
             var taken = new HashSet<string>(Own.Keys.Concat(SavedPresets()), StringComparer.OrdinalIgnoreCase);
             name = wanted; for (int i = 2; taken.Contains(name); i++) name = $"{(wanted.Length > 34 ? wanted.Substring(0, 34).Trim() : wanted)} ({i})";
@@ -727,21 +740,15 @@ namespace Photic
         }
         private static void Take(string[] lines, bool local = false)
         {
-            Reset(); var byKey = All.ToDictionary(s => s.Key); bool straight = false, oldGlass = !lines.Any(l => l.StartsWith("glass.worn ")), noShafts = false; string made = lines.FirstOrDefault(l => l.StartsWith("format = ")); if (made == null || !int.TryParse(made.Substring(9), out int format)) format = 1;
+            Reset(); var byKey = All.ToDictionary(s => s.Key);
             foreach (var line in lines)
             {
                 int at = line.LastIndexOf('='); if (at < 0 || line.StartsWith("#")) continue;
                 string key = line.Substring(0, at).Trim(), value = line.Substring(at + 1).Trim();
-                if (key == "preset") { Current = value == "Performance" ? "Standard" : value; continue; } // that one became the speed level Medium
+                if (key == "preset") { Current = value; continue; }
                 if (!float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out float v)) continue;
-                v = Rescale(ref key, v, format);
-                if (key == "reflect.bendhow") { foreach (var s2 in Panes) s2.Value = v + 1; if (straight) CraftOut.Value = CraftIn.Value = 0; continue; } // one setting became five
-                if (key == "reflect.bendcraft") { straight = v < 0.5f; continue; }
-                if (oldGlass && v == 4 && (key == BaseOut.Key || key == CraftOut.Key)) continue; // from when Full was the standard: Mixed shows more now, and costs less
-                if (key == "fog.beams") { noShafts = v < 0.5f; continue; }
                 if (key.StartsWith("thing ")) { if (key.Length < 126 && GlowStrengths.Own.Count < 1000) GlowStrengths.SetOwn(key.Substring(6), v); } else if (byKey.TryGetValue(key, out var s) && (local || !s.Local)) s.Value = v;
             }
-            if (noShafts && !(RaysOn.On && SeaOn.On)) { RaysOn.Value = 1; GodRays.Value = 0; } // had neither our beams nor the game's
         }
         /// Last time's settings. After this, every change is written down a second later.
         public static void Begin()

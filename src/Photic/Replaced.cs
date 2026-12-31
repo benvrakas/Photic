@@ -75,7 +75,7 @@ namespace Photic
         /// Just before the player's camera draws. "replaced": this frame's picture will be replaced by ours.
         internal static void Lamps(Camera cam, bool replaced, List<Light> withShadows, bool keepSun)
         {
-            Drawn(_camera); bool wanted = replaced; replaced &= !KeepLamps;
+            Drawn(_camera); Glossy.Set(replaced); bool wanted = replaced; replaced &= !KeepLamps;
             if (replaced != _off)
             {
                 _off = replaced;

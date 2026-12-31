@@ -52,15 +52,10 @@ namespace Photic
             foreach (var m in _materials) if (m != null) { if (m.renderQueue < 2500) return true; any = true; }
             return !any;
         }
-        // Rays give light to what the game's surface data knows. See-through creatures and plants (jelly rays, ghosts, caps of jellyshrooms) are drawn after that, so they keep the game's even light, or nothing but their glow would be left.
-        private static bool _keep = true;
-        /// For tests: off takes the even light from them too. TRIAL(T-72)
-        public static bool KeepSeeThrough { get => _keep; set { if (_keep == value) return; _keep = value; foreach (var a in Object.FindObjectsOfType<SkyApplier>()) a.DebugRefreshSky(); } }
         private static void Before(mset.Sky __instance, Renderer target, out Vector4 __state)
         {
             if (Floating.IsLarge(target)) { __state = Exposures(__instance); return; }
-            bool solid = Solid(target), glass = !solid && Glass.Is(target); float even = Exposures(__instance).x; Scale(__instance, _images == 1 || solid || glass, out __state);
-            if (_keep && !solid && !glass && Replaced.IsAlive(target)) Exposures(__instance).x = even;
+            Scale(__instance, _images == 1 || Solid(target) || Glass.Is(target), out __state);
         }
         private static void BeforeAll(mset.Sky __instance, out Vector4 __state) => Scale(__instance, true, out __state);
         private static void Scale(mset.Sky sky, bool solid, out Vector4 was)

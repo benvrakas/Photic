@@ -10,7 +10,7 @@ using UnityEngine.Rendering;
 namespace Photic
 {
     /// The graphics overhaul itself.
-    [BepInPlugin("photic", "Photic", "0.1.0")]
+    [BepInPlugin("photic", "Photic", "0.2.0")]
     public class Plugin : BaseUnityPlugin
     {
         public static ManualLogSource Log { get; private set; }
@@ -35,7 +35,7 @@ namespace Photic
             RayMeshes.Install(harmony);
             Ambient.Install(harmony);
             WaterFog.Install(harmony); Rooms.Install(harmony);
-            Sea.Install(harmony); Heavens.Install(harmony); AirFog.Install(); Afloat.Install(harmony); KickedUp.Install(harmony); CreatureDust.Install(harmony); Flat.Install(harmony); MaskWater.Install(harmony); Wildlife.Install(harmony); Holograms.Init(harmony);
+            Sea.Install(harmony); Heavens.Install(harmony); AirFog.Install(); Afloat.Install(harmony); KickedUp.Install(harmony); CreatureDust.Install(harmony); Flat.Install(harmony); Splashdown.Install(harmony); MaskWater.Install(harmony); Wildlife.Install(harmony); Holograms.Init(harmony);
             Lens.Install(harmony);
             ViewDistance.Install(harmony);
             Upscaler.Install(harmony);

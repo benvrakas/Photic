@@ -90,7 +90,7 @@ void Glow(uint3 id : SV_DispatchThreadID)
             Shine l = _AirLamps[i]; float3 to = l.at - _AirEye.xyz; float mid = dot(to, d), rr = l.range * l.range, off = dot(to, to) - mid * mid; if (off >= rr) continue;
             float half_ = sqrt(rr - off), s0 = max(a, mid - half_), s1 = min(e, mid + half_); if (s1 <= s0) continue; float s = (s0 + s1) * 0.5; float3 p = _AirEye.xyz + d * s, back = l.at - p; if (p.y < _AirLook.w) continue; float dd = dot(back, back), far = sqrt(dd) + 1e-4;
             float cone = l.outer < -1.5 ? 1 : smoothstep(l.outer, l.inner, dot(-back / far, l.dir)); if (cone <= 0) continue; float soft = rr / 25, c = sqrt(soft + off), h = p.y - _AirLook.w;
-            sum += l.color * (soft / c * (atan((s1 - mid) / c) - atan((s0 - mid) / c)) * cone * saturate(1 - dd / rr) * lerp(0.25, 3.14 * Hg(0.6, dot(d, back / far)), 0.5) * (_AirHaze.x + _AirRain.x + 0.004 + _AirHaze.z * exp(-h / _AirHaze.w)) * exp(-(_AirHaze.x + _AirRain.x + _AirHaze.z * exp(-h / _AirHaze.w)) * s));
+            sum += l.color * (soft / c * (atan((s1 - mid) / c) - atan((s0 - mid) / c)) * cone * saturate(1 - dd / rr) * lerp(0.25, 3.14 * Hg(0.6, dot(d, back / far)), 0.5) * (_AirHaze.x + _AirRain.x + 0.001 /* clear air, more than our haze has (0.00015), for a soft glow; 0.004 put a veil over the Aurora in the light of a Seaglide */ + _AirHaze.z * exp(-h / _AirHaze.w)) * exp(-(_AirHaze.x + _AirRain.x + _AirHaze.z * exp(-h / _AirHaze.w)) * s));
         }
         a = e; _Out[uint3(id.xy, k)] = float4(sum, 0);
     }

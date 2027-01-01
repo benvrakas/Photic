@@ -17,15 +17,8 @@ float4 _FxSunDir, _FxSunWet, _FxSunColor, _FxSunFade, _FxCast; // as in scene.hl
 float4 _FxSky;                              // light of the whole sky
 float4 _FxFire[16], _FxFireColor[16];        // big fires above the water: middle, size; colour
 float _SkyFogDensity; float4 _SkyFogColor;
-Texture3D _SmokeGrid; float4 _SmokeLow, _SmokeSize; // great columns of smoke (SmokeShade.cs): share of sun, sky and firelight that gets through, and what is seen of a place; the box: corner, w = 1: there is one; 1 / size
-static float _Front = 1;                    // share of a place that the smoke before it leaves visible; for the order of puffs that is not kept otherwise
-// w: 1 inside the box, falling to 0 at its edge.
-float4 InSmoke(float3 at, out float inside)
-{
-    inside = 0; if (_SmokeLow.w <= 0) return 1; float3 q = (at - _SmokeLow.xyz) * _SmokeSize.xyz, e = min(q, 1 - q); inside = saturate(min(e.x, min(e.y, e.z)) * 24 + 0.5);
-    return inside > 0 ? lerp(1, _SmokeGrid.SampleLevel(linearClampSampler, saturate(q), 0), inside) : 1;
-}
 
+float _FlBefore; // TRIAL(T-179): 1 = effects reckoned as before, for the test of what they cost
 // Lamps, glow and bounced light at a place counted from the eye, and the share of the sun that gets there.
 float4 InGrid(float3 p)
 {
@@ -53,18 +46,16 @@ float3 Taken(float3 light, float raise)
     return most > 0.8 ? light * ((0.8 + 0.5 * (1 - exp((0.8 - most) / 0.5))) / most) : light;
 }
 // n: which way the puff bulges here, length 0 for flat things. thin: 1 where one looks through. shade: share of the sun left by the cloud itself. raise: 1 for wisps, which need more of weak light, 0 for smoke, above 1 for the thinnest.
-float3 LightOn(float3 at, float3 p, float3 n, float thin, float shade, float raise, float puff = 0)
+float3 LightOn(float3 at, float3 p, float3 n, float thin, float shade, float raise)
 {
-    // puff: radius of a round puff. The column's own shadow is looked up where the puff bulges to, not on its flat picture.
-    float inside = 0; float4 column = puff > 0 ? InSmoke(at + n * puff * 0.5, inside) : 1; shade *= column.x; raise *= 1 - inside; _Front = max(column.w, 0.02);
     float far = length(p); bool wet = at.y < _FxSunFade.w; float3 q = p; q.y -= max(0, at.y - (_FxSunFade.w - 0.4)); // the grid ends at the sea: just above it, light is as just below
     float4 here = InGrid(q); if (!wet) { here.a = SunInAir(p); here.rgb *= saturate(1 - (at.y - _FxSunFade.w) / 8); }
-    float3 to = -(wet ? _FxSunWet.xyz : _FxSunDir.xyz); float w = 0.5 + 0.5 * dot(n, to), through = pow(saturate(dot(p / max(far, 1e-3), to)), 6) * (0.5 + 1.5 * inside) * thin;
+    float3 to = -(wet ? _FxSunWet.xyz : _FxSunDir.xyz); float w = 0.5 + 0.5 * dot(n, to), through = pow(saturate(dot(p / max(far, 1e-3), to)), 6) * 0.5 * thin;
     float3 light = here.rgb + SunHere(at, far) * here.a * shade * (0.12 + 0.88 * w * w + through);
     if (!wet)
     {
-        light += _FxSky.rgb * lerp(1, shade, 0.4 * (1 - inside)) * ((0.65 + 0.35 * n.y) * lerp(0.35, 1, max(here.a, inside)) * (0.2 + 0.8 * column.y)); // what keeps the sun away hides much of the sky as well
-        for (int i = 0; i < 16; i++) { float3 d = _FxFire[i].xyz - at; float dd = dot(d, d), r = _FxFire[i].w * _FxFire[i].w; light += _FxFireColor[i].rgb * (r / (r + dd) * column.z) * (0.5 + 0.5 * dot(n, d) / sqrt(max(dd, 1e-4))); }
+        light += _FxSky.rgb * lerp(1, shade, 0.4) * ((0.65 + 0.35 * n.y) * lerp(0.35, 1, here.a)); // what keeps the sun away hides much of the sky as well
+        for (int i = 0; i < 16; i++) { if (_FlBefore <= 0 && _FxFireColor[i].r <= 0) break; float3 d = _FxFire[i].xyz - at; float dd = dot(d, d), r = _FxFire[i].w * _FxFire[i].w; light += _FxFireColor[i].rgb * (r / (r + dd)) * (0.5 + 0.5 * dot(n, d) / sqrt(max(dd, 1e-4))); }
     }
     return Taken(light, raise);
 }

@@ -10,7 +10,7 @@ namespace Photic
     public static class KickedUp
     {
         public const int Most = 128; // half of them for dust, the rest for Plumes.cs; also in volume.hlsl and plugin.cpp
-        private class Cloud { public Vector3 At, Speed; public float Size, Grow, Mass, Age, Seed, Seed2; public object By; public Vector3 Tone; public bool Quick; }
+        private class Cloud { public Vector3 At, Speed; public float Size, Grow, Mass, Age, Seed, Seed2; public object By; public Vector3 Tone; }
         private static readonly List<Cloud> _clouds = new List<Cloud>(); private static float _looked; private static Vector3 _playerWas; private static bool _known;
         private static readonly RaycastHit[] _hits = new RaycastHit[8]; private static readonly List<Component> _movers = new List<Component>(); private static float _listed = -10;
         private static readonly Dictionary<Component, Vector3> _was = new Dictionary<Component, Vector3>();
@@ -79,7 +79,7 @@ namespace Photic
             Add(hit.point + hit.normal * size * 0.4f, size, mass, along * 0.25f + hit.normal * 0.35f, by, hit.point - hit.normal * 0.5f); return true;
         }
         /// mass: light taken per metre times cubic metres, so a cloud thins out while it grows. from: a place in the ground whose colour it has.
-        public static void Add(Vector3 at, float size, float mass, Vector3 speed, object by, Vector3? from = null, bool quick = false)
+        public static void Add(Vector3 at, float size, float mass, Vector3 speed, object by, Vector3? from = null)
         {
             if (Settings.Kick <= 0) return;
             if (Silt.Takes(at)) { if (!(by is Component)) Silt.Throw(at, size, mass, speed); return; } // the moving water there does it better: Silt.cs
@@ -90,18 +90,18 @@ namespace Photic
                 c.Mass += mass; c.At = Vector3.Lerp(c.At, at, 0.1f); return;
             }
             if (_clouds.Count >= Most / 2) { int thin = 0; float least = float.MaxValue; for (int i = 0; i < _clouds.Count; i++) { float k = Thick(_clouds[i], true) * _clouds[i].Size; /* as thick as it will be: a cloud that has only just begun would always go first */ if (k < least) { least = k; thin = i; } } _clouds.RemoveAt(thin); }
-            _clouds.Add(new Cloud { At = at, Size = size, Grow = size * 0.35f, Mass = mass, Speed = speed, Tone = from != null ? Sediment.DustAt(from.Value) : Sediment.Sand, Seed = Random.value, Seed2 = Random.value, By = by, Quick = quick });
+            _clouds.Add(new Cloud { At = at, Size = size, Grow = size * 0.35f, Mass = mass, Speed = speed, Tone = from != null ? Sediment.DustAt(from.Value) : Sediment.Sand, Seed = Random.value, Seed2 = Random.value, By = by });
         }
         private static float Thick(Cloud c, bool soon = false)
         {
-            float life = Mathf.Max(1, Settings.KickTime), fade = (soon ? 1 : Mathf.Clamp01(c.Age / (c.Quick ? 0.06f : 0.5f))) * Mathf.Clamp01(1 - c.Age / life); return Mathf.Min(4, c.Mass / (c.Size * c.Size * c.Size * 0.35f)) * fade * Mathf.Sqrt(fade) * Settings.Kick;
+            float life = Mathf.Max(1, Settings.KickTime), fade = (soon ? 1 : Mathf.Clamp01(c.Age / 0.5f)) * Mathf.Clamp01(1 - c.Age / life); return Mathf.Min(4, c.Mass / (c.Size * c.Size * c.Size * 0.35f)) * fade * Mathf.Sqrt(fade) * Settings.Kick;
         }
         internal static unsafe int Fill(float* to)
         {
             int n = 0; foreach (var c in _clouds)
             {
                 float thick = Thick(c); if (thick < 0.002f) continue;
-                Put(to + n * 12, c.At, c.Size, thick, c.Seed, c.Seed2, c.Age, c.Tone, 1); if (++n == Most) return n;
+                Put(to + n * 12, c.At, c.Size, thick, c.Seed + (c.By is Creature ? 2 : 0) /* above 2: ragged, see CloudAt */, c.Seed2, c.Age, c.Tone, 1); if (++n == Most) return n;
             }
             return Plumes.Fill(to, n);
         }

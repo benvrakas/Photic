@@ -51,7 +51,7 @@ Shader "Hidden/Photic/Heavens"
                     float4 planet = Planet(d, pixel), moon = Moon(d, pixel); float hidden = max(planet.a, moon.a), dark = saturate(1 - dot(c, float3(0.2, 0.7, 0.1)) * 45);
                     float3 add = planet.rgb + moon.rgb * (1 - planet.a); if (dark > 0 && hidden < 1 && _StarLook.x > 0) add += Stars(Turned(d), pixel) * (_StarLook.x * dark * dark * (1 - hidden));
                     float size = sqrt(max(2 - 2 * _SkySun.w, 1e-8));
-                    if (Globe(d, _SkySun.xyz, size, pixel, n, cover)) { float mu = saturate(-dot(n, d)); add += _SkySunPower.rgb * _SunLook.rgb * (cover * (1 - hidden) * lerp(0.35, 1, pow(max(mu, 1e-3), 0.6))); }
+                    if (Globe(d, _SkySun.xyz, size, pixel, n, cover)) { float mu = saturate(-dot(n, d)); add += _SkySunPower.rgb * max(_PlanetLook.w, 1) * _SunLook.rgb * (cover * (1 - hidden) * lerp(0.35, 1, pow(max(mu, 1e-3), 0.6))); }
                     c += left * add * saturate(e / pixel + 0.5);
                 }
                 float4 cloud = float4(0, 0, 0, 1);

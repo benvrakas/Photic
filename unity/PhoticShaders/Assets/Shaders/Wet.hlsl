@@ -35,15 +35,15 @@ float4 PaintDrops(float2 uv)
     if (sum <= 0) return float4(0.5, 0.5, 0, 0); float bulge = sqrt(sum); return float4(saturate(0.5 + 0.5 * from / sum * saturate(bulge * 4)), saturate(bulge / 1.25), size / sum);
 }
 struct Drop { float2 lean; float on, edge; }; // lean: which way the surface of the water leans, along p, 1 at the rim; edge: 1 at the outline
-// much: 1 = all of them; drying they shrink, the small ones go first. pixel: metres per pixel.
-Drop DropsOn(float2 p, float size, float much, float pixel)
+// much: 1 = all of them; drying they shrink, the small ones go first. pixel: metres per pixel. largest: 1 = all sizes, less = only up to that rank.
+Drop DropsOn(float2 p, float size, float much, float pixel, float largest)
 {
     Drop o = (Drop)0; if (much <= 0.01) return o; float tile = kDropTile * size, lod = log2(max(pixel / tile * 1024, 1)) - 0.4; float4 s = _WetDrops.SampleLevel(trilinearRepeatSampler, p / tile, lod);
-    float bulge = s.b * 1.25, from = lerp(1.35 - 0.75 * s.a, 0.32, saturate(much)); o.on = saturate((bulge - from) / (0.05 + 0.22 * saturate(lod)) + 0.5) * saturate(much * 6) * step(0.01, s.b); o.lean = (s.rg * 2 - 1) * o.on; o.edge = 1 - saturate((bulge - from) / 0.42); return o;
+    float bulge = s.b * 1.25, from = lerp(1.35 - 0.75 * s.a, 0.32, saturate(much)); o.on = saturate((bulge - from) / (0.05 + 0.22 * saturate(lod)) + 0.5) * saturate(much * 6) * step(0.01, s.b); if (largest < 1) o.on *= smoothstep(largest + 0.1, largest, s.a); o.lean = (s.rg * 2 - 1) * o.on; o.edge = 1 - saturate((bulge - from) / 0.42); return o;
 }
-Drop AllDrops(float2 p, float much, float pixel, uint own) // two sizes of the same picture, turned against each other, so that nothing seems to repeat
+Drop AllDrops(float2 p, float much, float pixel, uint own, float largest) // two sizes of the same picture, turned against each other, so that nothing seems to repeat
 {
-    Drop a = DropsOn(p + own * 0.137, 1, much, pixel), b = DropsOn(mul(float2x2(0.8, 0.6, -0.6, 0.8), p) + own * 0.291, 2.3, much * 0.85, pixel); b.lean = mul(b.lean, float2x2(0.8, 0.6, -0.6, 0.8)); if (b.on >= a.on) return b; return a;
+    Drop a = DropsOn(p + own * 0.137, 1, much, pixel, largest), b = DropsOn(mul(float2x2(0.8, 0.6, -0.6, 0.8), p) + own * 0.291, 2.3, much * 0.85, pixel, largest); b.lean = mul(b.lean, float2x2(0.8, 0.6, -0.6, 0.8)); if (b.on >= a.on) return b; return a;
 }
 // Rings of raindrops in puddles.
 float2 Rings(float2 at, float t, float hard)
@@ -55,7 +55,7 @@ float2 Rings(float2 at, float t, float hard)
     }
     return sum;
 }
-struct Water { float soaked, film, streams, beads, band, puddle, rings, sheet; }; // how much water the surface drank, how much stands on it, share covered by running streams, by drops; where it runs so thick that paint looks darker: the band of the waves, sheets of rain; 1 = a puddle; how hard it rains into it; a closed sheet of water, just after coming up
+struct Water { float soaked, film, streams, beads, band, puddle, rings, above; }; // how much water the surface drank, how much stands on it, share covered by running streams, by drops; where it runs so thick that paint looks darker: the band of the waves, sheets of rain; 1 = a puddle; how hard it rains into it; 1 = above the sea
 struct Skin { float3 color, shine, normal; float gloss; };
 // l, n: place and normal of the surface in the thing's own space; out_: from there to the world. porous: 1 = sand and rock, 0 = paint and metal. pixel: metres per pixel.
 void Dress(inout Skin s, Water w, float3 l, float3 n, float3 view, float3x3 out_, float porous, float pixel, float much, float t)
@@ -69,7 +69,7 @@ void Dress(inout Skin s, Water w, float3 l, float3 n, float3 view, float3x3 out_
         {
             float share = lerp(side[k], k == 0 ? wall.x : k == 2 ? wall.y : 0, steep * saturate(w.streams)); if (share < 0.05) continue; float2 p = k == 0 ? l.zy : k == 1 ? l.xz : l.xy; float3 a = 0;
             if (k != 1 && w.streams > 0.01) { a = Streams(p, 0.075, w.streams * 0.75, t, 11 + k) * (1 - far); float3 b = Streams(p, 0.31, w.streams * 0.7, t * 0.5, 21 + k); a = a.z > b.z * 0.7 ? a : b * float3(1, 1, 0.7); a *= steep * smooth_; }
-            if (w.beads > 0.01 && near > 0) { Drop d = AllDrops(p, w.beads, pixel, 3 + k); float high = d.on * sqrt(saturate(1 - 0.8 * d.edge)) * near; if (high > a.z) a = float3(d.lean * near, high); }
+            if (w.beads > 0.01 && near > 0) { Drop d = AllDrops(p, w.beads, pixel, 3 + k, 1); float high = d.on * sqrt(saturate(1 - 0.8 * d.edge)) * near; if (high > a.z) a = float3(d.lean * near, high); }
             lean += (k == 0 ? float3(0, a.y, a.x) : k == 1 ? float3(a.x, 0, a.y) : float3(a.x, a.y, 0)) * share; wet += a.z * share;
             // Light from above gathers at the lower edge of a drop, its upper edge is dark, with the sky mirrored just below.
             lit += (k == 1 ? 0.3 * a.x : 0.75 * a.y + 0.45 * abs(a.x)) * step(0.01, a.z) * share;
@@ -98,9 +98,9 @@ void Dress(inout Skin s, Water w, float3 l, float3 n, float3 view, float3x3 out_
         s.color *= lerp(1, 0.6, deep); s.normal = normalize(lerp(s.normal, level, deep)); s.gloss = lerp(s.gloss, 0.985, deep); s.shine = lerp(s.shine, 0.02 + 0.98 * pow(saturate(1 - dot(s.normal, view)), 5), deep);
     }
 }
-// Water on a pane. bend: which way its surface leans, in the pane's own space, 1 at the rim of a drop; on: how much of the view it replaces; edge: 1 at its outline; sheet: water that covers the glass without drops, a slight bend only.
-struct Pane { float3 bend, sheet; float on, edge, up; };
-Pane OnPane(Water w, float3 l, float3 n, float pixel, float t)
+// Water on a pane. bend: which way its surface leans, in the pane's own space, 1 at the rim of a drop; on: how much of the view it replaces; edge: 1 at its outline.
+struct Pane { float3 bend; float on, edge, up; };
+Pane OnPane(Water w, float3 l, float3 n, float pixel, float t, float largest)
 {
     Pane o = (Pane)0; float3 side = pow(abs(n), 4); side /= side.x + side.y + side.z; float2 wall = pow(abs(n.xz), 4); wall /= max(wall.x + wall.y, 1e-6); float steep = saturate(2.6 - 2.8 * abs(n.y)), far = saturate(pixel * 60 - 0.35), near = saturate(1.6 - pixel * 90), best = 0;
     [unroll] for (int k = 0; k < 3; k++)
@@ -112,12 +112,8 @@ Pane OnPane(Water w, float3 l, float3 n, float pixel, float t)
             on = saturate(a.z * 2.5) * steep; edge = saturate(a.x * a.x); lean = float2(a.x, 0) * steep;
         }
         // A stream takes the drops in its way along, so there are none under it.
-        if (w.beads > 0.01 && near > 0) { Drop d = AllDrops(p, w.beads * lerp(1, 0.55, saturate(w.streams)), pixel, 7 + k); d.on *= near * (1 - on); if (d.on > on) { on = d.on; lean = d.lean; edge = d.edge; } }
+        if (w.beads > 0.01 && near > 0) { Drop d = AllDrops(p, w.beads * lerp(1, 0.55, saturate(w.streams)), pixel, 7 + k, largest); d.on *= near * (1 - on); if (d.on > on) { on = d.on; lean = d.lean; edge = d.edge; } }
         if (on * share <= best) continue; best = o.on = on * share; o.edge = edge; o.up = lean.y; o.bend = k == 0 ? float3(0, lean.y, lean.x) : k == 1 ? float3(lean.x, 0, lean.y) : float3(lean.x, lean.y, 0);
-    }
-    [branch] if (w.sheet > 0.05) // in rain there is none: it bent the frames behind a dome into wobbly lines
-    {
-        float3 q = float3(l.x * 9, l.y * 4 + t * 2.2, l.z * 9); float here = Lump(q); o.sheet = float3(Lump(q + float3(0.4, 0, 0)) - here, (Lump(q + float3(0, 0.4, 0)) - here) * 0.6, Lump(q + float3(0, 0, 0.4)) - here) * w.sheet;
     }
     return o;
 }

@@ -92,10 +92,19 @@ bool Globe(float3 d, float3 to, float size, float pixel, out float3 n, out float
     float c = dot(d, to); float3 off = d - to * c; float s = length(off) / size; n = to; cover = c > 0 ? saturate((1 - s) * size / max(pixel, 1e-5) + 0.5) : 0; if (cover <= 0) return false;
     s = min(s, 0.9999); n = normalize(off / max(length(off), 1e-6) * s - to * sqrt(1 - s * s)); return true;
 }
+// The thin air around the planet with the sun behind it. It passes light on nearly straight, so each piece of the edge is as bright as it is near to the sun: a bright bow where the sun went in, an even thread in the middle, then a bow on the other side.
+// Close to the ground the way through it is longest and only red gets through. s: distance from its middle, 1 = the edge.
+float3 Ring(float3 d, float s, float size, float pixel)
+{
+    float tall = 0.0035, wide = max(tall, 0.8 * pixel / size), up = (s - 1) / wide; if (up > 12 || up < -4) return 0; // never thinner than a pixel, but dimmer instead
+    float thick = exp(-max(up, 0)); float3 left = exp(-float3(0.3, 1.1, 2.6) * thick); float away = length(d - _SkySun.xyz) / size;
+    float bow = 4 * pow(1 + away * away / 0.09, -1.5) + 18 * exp(-away * away / 0.006) + 0.32 / (1 + away * away * 1.6);
+    return left * (thick * smoothstep(-1.5, 0.5, up) * bow * tall / wide * 2.4);
+}
 float4 Planet(float3 d, float pixel)
 {
     float3 n, to = _PlanetAt.xyz, sun = _SkySun.xyz; float cover, size = _PlanetAt.w, at = dot(d, to);
-    float back = saturate(dot(to, sun)); back = pow(back, 24);               // nearly in front of the sun: its air lights up all around
+    float behind = smoothstep(0.35, 0.8, dot(to, sun));                      // the sun stands behind it: then only the ring is lit
     float3 rim = float3(1, 0.45, 0.2), light = 0;
     if (Globe(d, to, size, pixel, n, cover))
     {
@@ -105,10 +114,11 @@ float4 Planet(float3 d, float pixel)
         float here = dot(skin, lum); float2 slope = float2(dot(PlanetSkin(normalize(n + side * e), lod), lum) - here, dot(PlanetSkin(normalize(n + up * e), lod), lum) - here) * (_PlanetLook.z * 1.5);
         float bumped = dot(normalize(n - side * slope.x - up * slope.y), sun);
         float day = saturate(bumped) * smoothstep(-0.05, 0.15, lit) + 0.004;
-        light = skin * (2.6 * day) + rim * (_PlanetLook.y * pow(edge, 4) * (saturate(lit * 0.8 + 0.25) * 0.28 + back * 0.5));
+        light = skin * (2.6 * day) + rim * (_PlanetLook.y * pow(edge, 4) * saturate(lit * 0.8 + 0.25) * 0.28 * (1 - behind));
     }
-    float out_ = max(0, length(d - to * at) / size - 1), halo = at > 0 ? exp(-out_ * 26) : 0; // the thin air that sticks out past its edge
-    float3 at2 = normalize(d - to * at + 1e-6); light = light * cover + (1 - cover) * rim * (_PlanetLook.y * halo * (saturate(dot(at2, sun) * 0.8 + 0.2) * 0.12 + back * 0.35));
+    float s = length(d - to * at) / size, halo = at > 0 ? exp(-max(0, s - 1) * 26) : 0; // the thin air that sticks out past its edge
+    float3 at2 = normalize(d - to * at + 1e-6); light = light * cover + (1 - cover) * rim * (_PlanetLook.y * halo * saturate(dot(at2, sun) * 0.8 + 0.2) * 0.12 * (1 - behind));
+    if (behind > 0 && at > 0) light += Ring(d, s, size, pixel) * (_PlanetLook.y * behind);
     return float4(light * _SkySunPower.rgb * (_PlanetLook.x * _PlanetLook.w / SKYPI), cover);
 }
 float Craters(float3 n, float size, float seed)

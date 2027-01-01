@@ -18,8 +18,10 @@ Shader "Hidden/Photic/Wet"
             #include "WetHow.hlsl"
             #include "Shine.hlsl"
             struct Out { float4 color : SV_Target0, shine : SV_Target1, normal : SV_Target2; };
+            float _WetProbe; // TRIAL(T-162) only to measure, for wet:ground. 1: copies alone, 2: no Dress, 3: bumps not levelled
             Out Frag(float4 pos : SV_Position)
             {
+                if (_WetProbe == 1) discard;
                 int2 p = pos.xy; float raw = _CameraDepthTexture.Load(int3(p, 0)).r; if (raw <= 0) discard;
                 float z = LinearEyeDepth(raw); float2 uv = p + 0.5; float3 way = _WetCorner.xyz + _WetRight.xyz * (uv.x * _WetRight.w) + _WetDown.xyz * (uv.y * _WetEye.w), at = _WetEye.xyz + way * z; float high = at.y - _WetSea.x;
                 int who = (int)(_WetWho.Load(int3(p, 0)) * 255 + 0.5) - 1; if (high < -4 || who < 0 && _WetRain.x <= 0.004 && _WetGround.x <= 0.004 && high > _WetCorner.w * 4 + 1.5) discard;
@@ -30,9 +32,9 @@ Shader "Hidden/Photic/Wet"
                 float gloss; float3 own = UnpackShine(_WetShine.Load(int3(p, 0)), gloss), color = _WetColor.Load(int3(p, 0)).rgb; float most = max(own.r, max(own.g, own.b)); if (most < 0.003) gloss = 0;
                 float leaf = who >= 0 ? 0 : smoothstep(1.12, 1.4, color.g / max(max(color.r, color.b), 0.01)); // what is clearly green counts as a plant: nothing in the picture tells it
                 float porous = who >= 0 ? 0 : max(1 - smoothstep(0.02, 0.15, most), leaf), much = _WetSea.z; // sand and rock hardly shine by themselves and drink water; paint and metal do not
-                Water w; if (!Amount(at, n, who, l, porous, pixel, w)) discard; w.puddle *= 1 - leaf; w.streams *= 1 - leaf; w.soaked *= 1 - 0.55 * leaf; // leaves don't soak, they only shine
+                Water w; if (!Amount(at, n, who, l, porous, pixel, w)) discard; w.puddle *= 1 - leaf; w.streams *= 1 - leaf; w.soaked *= 1 - 0.55 * leaf; if (_WetProbe == 2) discard; // leaves don't soak, they only shine
                 // A film of water levels out the small bumps: the mean of the normals about 2 cm around.
-                float3 v = -normalize(way), m = n; float reach = clamp(0.02 / max(pixel, 1e-5), 1, 7); [unroll] for (int i = 0; i < 4; i++)
+                float3 v = -normalize(way), m = n; float reach = clamp(0.02 / max(pixel, 1e-5), 1, 7); [branch] if (_WetProbe != 3) [unroll] for (int i = 0; i < 4; i++)
                 {
                     static const float2 round[4] = { float2(0.9, 0.3), float2(-0.3, 0.9), float2(-0.9, -0.3), float2(0.3, -0.9) };
                     int2 q = p + (int2)floor(round[i] * reach + 0.5); float zq = _CameraDepthTexture.Load(int3(q, 0)).r; if (zq <= 0 || abs(LinearEyeDepth(zq) - z) > 0.02 * z + pixel * reach) continue; float3 o = normalize(_WetNormal.Load(int3(q, 0)).xyz * 2 - 1); if (dot(o, n) > 0.4) m += o;

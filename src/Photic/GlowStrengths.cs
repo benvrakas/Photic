@@ -10,6 +10,9 @@ namespace Photic
     public static class GlowStrengths
     {
         private static readonly List<KeyValuePair<string, float>> Rules = new List<KeyValuePair<string, float>>();
+        private static readonly List<KeyValuePair<string, Vector3>> Tints = new List<KeyValuePair<string, Vector3>>();
+        /// What a colour of its own in the file makes of a material's glow, for the rays only.
+        internal static Vector3 Tint(string material) { foreach (var t in Tints) if (material.IndexOf(t.Key, StringComparison.OrdinalIgnoreCase) >= 0) return t.Value; return Vector3.one; }
         private static string _path;
         private static DateTime _read;
         private static float _nextLook;
@@ -21,7 +24,7 @@ namespace Photic
         {
             if (!File.Exists(_path)) return;
             _read = File.GetLastWriteTimeUtc(_path);
-            var rules = new List<KeyValuePair<string, float>>();
+            var rules = new List<KeyValuePair<string, float>>(); var tints = new List<KeyValuePair<string, Vector3>>();
             try
             {
                 foreach (var line in File.ReadAllLines(_path))
@@ -29,12 +32,17 @@ namespace Photic
                     var t = line.Trim();
                     if (t.Length == 0 || t[0] == '#') continue;
                     int gap = t.IndexOfAny(new[] { ' ', '\t' });
-                    if (gap > 0 && float.TryParse(t.Substring(0, gap), NumberStyles.Float, CultureInfo.InvariantCulture, out float v)) rules.Add(new KeyValuePair<string, float>(t.Substring(gap).Trim(), Mathf.Clamp(v, 0, 100)));
+                    if (gap > 0 && t.IndexOf('/') is int cut && cut > 0 && cut < gap)
+                    {
+                        var c = t.Substring(0, gap).Split('/'); var rgb = new Vector3(); bool good = c.Length == 3; for (int i = 0; good && i < 3; i++) { good = float.TryParse(c[i], NumberStyles.Float, CultureInfo.InvariantCulture, out float one); rgb[i] = Mathf.Clamp(one, 0, 100); }
+                        if (!good || rgb.y <= 0) { Plugin.Log.LogWarning("photic.glow.txt: cannot read this line: " + t); continue; } string thing = t.Substring(gap).Trim(); rules.Add(new KeyValuePair<string, float>(thing, rgb.y)); tints.Add(new KeyValuePair<string, Vector3>(thing, rgb / rgb.y));
+                    }
+                    else if (gap > 0 && float.TryParse(t.Substring(0, gap), NumberStyles.Float, CultureInfo.InvariantCulture, out float v)) rules.Add(new KeyValuePair<string, float>(t.Substring(gap).Trim(), Mathf.Clamp(v, 0, 100)));
                     else Plugin.Log.LogWarning("photic.glow.txt: cannot read this line: " + t);
                 }
             }
             catch (IOException) { _read = default; return; } // still being saved
-            Rules.Clear(); Rules.AddRange(rules);
+            Rules.Clear(); Rules.AddRange(rules); Tints.Clear(); Tints.AddRange(tints); Levels++;
             _changed = true;
         }
 

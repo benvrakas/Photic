@@ -34,9 +34,16 @@ namespace Photic
         /// Share of the width and height that is drawn. 1 with DLSS: only smooths edges.
         public float Scale = 1; public With Method = With.Dlss; public bool On, Rebuild; public float Sharpness;
         /// Ray reconstruction is on: the light has to keep its grain, and has to bring guides along.
-        public static bool Rebuilds => Main != null && Main.On && Main.Rebuild && Main.Method == With.Dlss && Dlss.CanRebuild && Main._drawing;
+        public static bool Rebuilds => Rebuilding && Main._drawing && !OnlyLight;
+        /// TRIAL(T-174) Ray reconstruction cleans only the traced light, at the size it is traced at; DLSS enlarges the picture.
+        public const bool HalfSize = false; // the one line: true makes it the normal way, once the user has seen it
+        public static bool OnlyLight = HalfSize, Enlarge = HalfSize, Calm = true; internal static bool CleansLight => Rebuilding && Main._drawing && OnlyLight;
+        /// The same for the menu, which asks outside of the drawing.
+        public static bool Rebuilding => Main != null && Main.On && Main.Rebuild && Main.Method == With.Dlss && Dlss.CanRebuild;
         private bool Smart => Method == With.Dlss ? Dlss.Works : Method == With.Fsr && Dlss.FsrWorks;
         public static bool Working => Main != null && Main._small != null;
+        /// What enlarging costs on the card. Nothing while it does not run: the plugin keeps its last number.
+        public static float Ms => Working && Main.Smart && Main.On && Settings.Upscaling.Int != 0 ? (float)Dlss.GetStats().GpuMs : 0;
         public string State => !Working ? "off" : $"{_small.width}x{_small.height} to {_large.width}x{_large.height}, {(!Smart ? "stretched" : Method == With.Dlss ? (_job.Rebuild != 0 ? "DLSS ray reconstruction" : "DLSS") : "FSR")}, {_late.Count} effects at full size";
 
         private Camera _main, _end; private Material _prepare; private CommandBuffer _commands, _copy;
@@ -96,6 +103,7 @@ namespace Photic
         /// Takes over the player's choice. DLSS itself starts the first time it is asked for.
         internal static void Follow()
         {
+            if (Main != null && Main._change > 0) return; // asked again when that is done
             int at = Settings.Upscaling.Int; if (at == 5) at = Auto.Step; else Auto.Begin(); bool more = Settings.FrameGeneration.On; if (at == 0 && !more && !HdrOutput.On && Main == null) return;
             if (more && !FrameGen.Start()) more = false; if (more) FrameGen.Follow(Settings.FrameGeneration.Int);
             var with = at == 0 ? With.Stretch : Settings.UpscalingMethod.Int == 0 && Dlss.Start() ? With.Dlss : With.Fsr; // without an RTX card, FSR takes over by itself
@@ -134,8 +142,10 @@ namespace Photic
         private static float Halton(int i, int b) { float f = 1, r = 0; for (; i > 0; i /= b) { f /= b; r += f * (i % b); } return r; }
 
         // After the game has finished moving everything, before any camera draws.
+        private int _change; // pictures until NVIDIA's part starts again with the other network; until then the picture is only stretched
         private void Begin()
         {
+            if (_change > 0) { if (--_change == 0) { Dlss.ChangeNetwork(); _reset = true; Follow(); } } else if (Rebuilding && Dlss.WrongNetwork) { Dlss.StopForNetwork(); _change = 20; }
             HdrOutput.Tick(); FrameGen.Tick(); Auto.Tick(); if (_drawing) Finish(false);           // the last picture was never finished: our camera did not get its turn
             // The scene behind the main menu goes the same way as the world: upscaling, smooth edges, screen effects at full size, HDR. The buttons have a camera of their own, which comes later, like the HUD's.
             var cam = Watch.Menu ? (InMenu ? Watch.Camera : null) : Player.main != null ? MainCamera.camera : null;
@@ -158,7 +168,7 @@ namespace Photic
             cam.targetTexture = _small; cam.depthTextureMode |= DepthTextureMode.Depth | DepthTextureMode.MotionVectors;
             _end.depth = cam.depth + 0.5f; _end.enabled = true; HdrOutput.Begin(cam, _end, gameObject); if (!HdrOutput.Frame) SeeThrough.Begin(cam, _end, gameObject, false);
             // Jitter: shift the picture by part of a pixel, differently each frame, so that DLSS sees more detail over time.
-            int phases = Mathf.Max(Rebuild ? 32 : 8, Mathf.CeilToInt(8 / (Scale * Scale))), i = _index++ % phases + 1;
+            int phases = Mathf.Max(Rebuild && !OnlyLight ? 32 : 8, Mathf.CeilToInt(8 / (Scale * Scale))), i = _index++ % (OnlyLight && Calm ? phases | 1 : phases) + 1; // TRIAL(T-174) odd, so that every shift meets every one of the four pixels a traced point stands for
             _jitter = NoJitter || Illumination.Main != null && Illumination.Main.Reference || !Smart ? Vector2.zero : new Vector2(Halton(i, 2) - 0.5f, Halton(i, 3) - 0.5f);
             cam.ResetProjectionMatrix(); var p = cam.projectionMatrix; cam.nonJitteredProjectionMatrix = p;
             p.m02 += 2 * _jitter.x / w; p.m12 += 2 * _jitter.y / h; cam.projectionMatrix = p; cam.useJitteredProjectionMatrixForTransparentRendering = true;
@@ -184,7 +194,7 @@ namespace Photic
                 _job.JitterX = _jitter.x * JitterSign.x; _job.JitterY = _jitter.y * JitterSign.y; _job.Reset = _reset ? 1u : 0; _job.Model = Model; _job.DeltaMs = Time.unscaledDeltaTime * 1000; _job.PreExposure = 1;
                 _job.MotionX = -_small.width; _job.MotionY = - _small.height;
                 _job.Fsr = Method != With.Fsr ? 0 : OwnFsr ? 2u : 1; _job.Nearest = _main.nearClipPlane; _job.Farthest = _main.farClipPlane; _job.Tall = _main.fieldOfView * Mathf.Deg2Rad; _job.Sharpness = Sharpness;
-                var gi = Illumination.Main; var guides = Rebuild && Method == With.Dlss && Dlss.CanRebuild && gi != null && gi.HasGuides ? gi.Guides : null; _job.Rebuild = guides != null ? 1u : 0;
+                var gi = Illumination.Main; var guides = Rebuild && !OnlyLight && Method == With.Dlss && Dlss.CanRebuild && gi != null && gi.HasGuides ? gi.Guides : null; _job.Rebuild = guides != null ? 1u : 0; _job.Preset = guides != null ? Dlss.Preset : 0;
                 if (guides != null)
                 {
                     if (guides[0] != _guide) { _guide = guides[0]; _job.Diffuse = guides[0].GetNativeTexturePtr(); _job.Specular = guides[1].GetNativeTexturePtr(); _job.Normals = guides[2].GetNativeTexturePtr(); _job.Hit = guides[3].GetNativeTexturePtr(); }

@@ -313,7 +313,7 @@ void Paths(uint2 id : SV_DispatchThreadID, uint2 block : SV_GroupID, uint me : S
     float outside = eye.y < sunFade.w ? 1 : 0, far = 0; // lamps seen by surfaces under water lose light to it
     // Through leaves and skin comes light from the other side. One path does for both sides: it starts on either by chance, more often where more light is to be expected from.
     int count = max(1, (int)rays); Back back = BehindAt(there, start, n, view, s); bool soft = any(back.share > 0); float most = Most(back.share), chance = soft ? clamp(most / (1 + most), 0.25, 0.75) : 0;
-    float power = Power(gloss);
+    float power = Power(gloss); uint probe = flags >> 17 & 7; // TRIAL(T-162) only to measure, for wet:ground. 1: no mirror, 2: mirror to the first hit, 3: from the second hit on from the memory, 4: no highlights
 
     // The path being followed. first: how bright glowing things look at its first hit, see ShineBoost; 0 = it gathers light.
     int job = 0, k = 0; uint phase = 0; // 0 = light at the start, 1 = the same behind a leaf, 2 = a ray of a path
@@ -334,7 +334,7 @@ void Paths(uint2 id : SV_DispatchThreadID, uint2 block : SV_GroupID, uint me : S
             else
             {
                 up = dir.y > 0.02 ? (sunFade.w - p.y) / dir.y : -1;
-                if (((uint)sunColor.w & 8192) || up <= 0 || up > min(reachNow, 80) || optics.x < 1.001 || 1 - dir.y * dir.y < optics.y * optics.y) up = -1;
+                if (((uint)sunColor.w & 8192) || up <= 0 || up > min(reachNow, 80) || 1 - dir.y * dir.y < kAir * kAir) up = -1;
             }
             Hit h = Trace(p, dir, k == 0 ? (mirror ? 0.3 : 1) : 2, up > 0 ? up : reachNow);
             bool hit = h.dist >= 0;
@@ -347,7 +347,7 @@ void Paths(uint2 id : SV_DispatchThreadID, uint2 block : SV_GroupID, uint me : S
                 float3 clear_ = h.clear * way; got += carry * around * (1 - clear_); carry *= clear_;
                 p += dir * h.dist + h.normal * 0.01;
                 got += carry * h.glow * (k > 0 ? Boost(h) * (mirror && k == 1 ? 1 - aim * (1 - ByChance(h)) : 1) : mirror ? ShineBoost(h, power) : Boost(h) * (before > 0 ? 1 : ByChance(h)));
-                carry *= h.albedo; at = p; recalls = furthest > bounces && k + 1 >= bounces && !(mirror && k == 0) && !any(h.thin > 0) && h.dist > CellSize(p) && Known(p, h.normal); facing = h.normal; thin = h.thin; out_ = Instances[h.instance].indoors ? 0 : 1; sun = true;
+                carry *= h.albedo; at = p; recalls = (furthest > bounces && k + 1 >= bounces || probe == 3 && mirror && k > 0) && !(mirror && k == 0) && !any(h.thin > 0) && h.dist > CellSize(p) && Known(p, h.normal); facing = h.normal; thin = h.thin; out_ = Instances[h.instance].indoors ? 0 : 1; sun = true;
             }
         }
         if (!ends)
@@ -362,7 +362,7 @@ void Paths(uint2 id : SV_DispatchThreadID, uint2 block : SV_GroupID, uint me : S
             else
             {
                 if (mirror && k == 0 && aim > 0) { float3 to; float away; float3 a = Aimed(at, facing, s, to, away); if (any(a > 0) && Clear(at, to, PointReach(away))) l += a * aim; }
-                got += carry * l; float keep = min(0.95, Most(carry) * 2);
+                got += carry * l; if (probe == 2 && mirror) ends = true; float keep = min(0.95, Most(carry) * 2);
                 if (k > 0) { if (Rand(s) >= keep) ends = true; else carry /= keep; }
                 if (!ends) { dir = Around(facing, s); if (++k >= furthest) ends = true; before = 0; way = 1; known = false; }
             }
@@ -374,7 +374,7 @@ void Paths(uint2 id : SV_DispatchThreadID, uint2 block : SV_GroupID, uint me : S
             got *= weight; sum += got * min(1, brightest / max(Bright(got), 1e-6)); job++;
         }
         // The next one: light gathered from all around, then what the surface mirrors.
-        if (job >= count) { if (gloss <= 0) break; mirror = true; dir = ReflectAround(view, n, power, s); p = start; }
+        if (job >= count) { if (gloss <= 0 || probe == 1) break; mirror = true; dir = ReflectAround(view, n, power, s); p = start; }
         else
         {
             if (phase == 2) { phase = 0; continue; }
@@ -386,7 +386,7 @@ void Paths(uint2 id : SV_DispatchThreadID, uint2 block : SV_GroupID, uint me : S
     // Everything that only asks whether something is in the way of the point itself: its highlights, the glowing things it aims at, and the sun.
     float3 lightTo[4], light[4]; float lightFar[4]; // 0 = highlight of the sun, 1 = of a lamp, 2 and 3 = aimed at a glowing thing, from here and from behind a leaf
     light[0] = light[1] = light[3] = 0; lightTo[0] = lightTo[1] = lightTo[3] = 0; lightFar[0] = lightFar[1] = lightFar[3] = 0;
-    if (gloss > 0)
+    if (gloss > 0 && probe != 4)
     {
         float down = -dot(SunTo(start), n);
         if (down > 0 && any(sunColor.rgb > 0))

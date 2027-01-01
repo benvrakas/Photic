@@ -12,13 +12,15 @@ namespace Photic
         public static Camera Camera => Menu ? _menu : MainCamera.camera;
         private static void Look()
         {
-            if (Player.main != null) { _menu = null; _chosen = false; return; }
+            if (Player.main != null) { _menu = null; _chosen = false; Weather.Kind = -1; return; }
             if (_menu != null || Time.unscaledTime < _look && Time.unscaledTime > _look - 1) return; _look = Time.unscaledTime + 0.3f;
             var fade = Object.FindObjectOfType<MenuSceneFadeIn>(); _menu = fade != null ? fade.GetComponent<Camera>() : null;
         }
 
         /// Choose a new day for the menu when the clock is next asked for.
         internal static void Again() => _chosen = false;
+        /// The main menu, which has no clock of its own.
+        internal static bool InMenu => DayNightCycle.main == null;
         public static bool HasClock => DayNightCycle.main != null || Menu;
         /// Seconds of game time. The menu has a day of its own, another one with every start, so its weather differs.
         public static double Clock

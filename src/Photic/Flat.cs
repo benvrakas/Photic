@@ -17,7 +17,7 @@ namespace Photic
         /// The format of photic.pictures, written into it by pack.py, which reads this line. One more whenever an older file would be drawn wrongly or lacks something: the menu then asks for a new one.
         public const int FileVersion = 2; public const string FileName = "photic.pictures", Mark = "PHPICS"; // 1 had no number
         private enum Draw { Water = 1, Mist = 2, Swarm = 3, Ink = 4, Fire = 5, Glint = 6, Spark = 7, Sparks = 8, Flake = 9, Grains = 10, Shard = 11, Leaf = 12, Drops = 99 }
-        private class Way { public Draw As; public string Series; public float Rounds = 1, Body, Cover = 1 /* above 1: denser; below 0: goes with Splash Strength */, Bubble, Many; public bool Round, Drops; }
+        private class Way { public Draw As; public string Series; public float Rounds = 1, Body, Cover = 1 /* above 1: denser, fire also brighter; below 0: goes with Splash Strength */, Bubble, Many; public bool Round, Drops; }
         private class Taken { public ParticleSystem System; public ParticleSystemRenderer On; public Way As; public List<ParticleSystemVertexStream> Was; public string Name; public Material Theirs, Instead; }
         private struct Series { public string Array; public int First, Frames; public float Widest; }
         [StructLayout(LayoutKind.Sequential)] private struct Splash { public Vector3 At; public float Size; public Vector3 Go; public float Age, Life, Seed, Water, Cover; }
@@ -70,13 +70,13 @@ namespace Photic
             // Water in the air, or falling into the sea
             if (In("SurfaceSplash") || In("WaterImpact") || In("WaterLeakSpray_Base") || In("xCyclopsFlood_"))
             {
-                bool below = r.name.StartsWith("xUnderwater", StringComparison.Ordinal);
+                bool below = r.name.StartsWith("xUnderwater", StringComparison.Ordinal), debris = In("WaterImpact"); // debris: many small sheets on one spot, a white heap of water in the game
                 if (Is("waterDrips")) return new Way { As = Draw.Drops };
                 if (below && Is("waterFoam")) return new Way { As = Draw.Swarm, Bubble = 0.03f }; // the air that is taken down: bubbles, in a thin haze of those too small to see
-                if (Is("smoke") || below) return new Way { As = Draw.Mist, Series = "puff", Round = true, Rounds = Rounds(), Cover = below ? -0.3f : -0.16f }; // spray hanging in the air; the haze below
-                if (Is("waterSpray") || Is("waterFoam")) return size > 1.8f ? new Way { As = Draw.Water, Series = "spray-lump-2", Body = 0.9f, Cover = 0.6f } : new Way { As = Draw.Mist, Series = "puff-2", Round = true, Rounds = Rounds(), Cover = -0.14f };
+                if (Is("smoke") || below) return new Way { As = Draw.Mist, Series = "puff", Round = true, Rounds = Rounds(), Cover = below ? -0.3f : debris ? -0.4f : -0.16f }; // spray hanging in the air; the haze below
+                if (Is("waterSpray") || Is("waterFoam")) return size > 1.8f || debris ? new Way { As = Draw.Water, Series = "spray-lump-2", Body = 0.9f, Cover = debris ? 1.2f : 0.6f } : new Way { As = Draw.Mist, Series = "puff-2", Round = true, Rounds = Rounds(), Cover = -0.14f };
                 if (Is("splash_") || Is("waterBlob")) return size > 1.8f && !In("WaterLeak") ? new Way { As = Draw.Water, Series = Is("splash_03") ? "spray-tongue" : Is("splash_02") ? "spray-lump-2" : "spray-lump", Body = 1, Cover = 0.7f, Drops = true } // thrown that far, water is torn into white strands and drops; one clear sheet as large as a house does not exist
-                    : new Way { As = Draw.Water, Series = Is("splash_03") || Is("splash_05") ? "spray-tongue" : Is("waterBlob") ? "spray-lump" : "spray-lump-2", Rounds = 0.8f, Body = 1, Cover = In("WaterLeak") ? 0.5f : 0.75f, Drops = !In("WaterLeak") }; // so little water is gone before all of it has broken into drops
+                    : new Way { As = Draw.Water, Series = Is("splash_03") || Is("splash_05") ? "spray-tongue" : Is("waterBlob") ? "spray-lump" : "spray-lump-2", Rounds = 0.8f, Body = 1, Cover = In("WaterLeak") ? 0.5f : debris ? 1.6f : 0.75f, Drops = !In("WaterLeak") }; // so little water is gone before all of it has broken into drops
                 return null;
             }
             // The leak in a base, in flooded rooms: air torn along by the jet
@@ -94,21 +94,21 @@ namespace Photic
                 if (Is("spark_01")) return new Way { As = Draw.Spark }; if (Is("sparks_")) return new Way { As = Draw.Sparks, Many = Is("sparks_02") ? 1 : 0 };
                 if (Is("ahes_01") || Is("ashes_01")) return m.IndexOf("_mul", StringComparison.Ordinal) < 0 ? new Way { As = Draw.Flake } : null;
                 if (Is("dots_cloud_") && m.IndexOf("_Glow", StringComparison.Ordinal) < 0) return new Way { As = Draw.Grains, Many = 34, Bubble = 0.45f };
-                if (Is("sand_01") || Is("sand_pic")) return new Way { As = Draw.Grains, Many = 110, Bubble = 0.9f };
+                if (Is("sand_01") || Is("sand_pic")) return new Way { As = Draw.Grains, Many = drawnOut ? 55 : 110, Bubble = drawnOut ? 0.5f : 0.9f, Body = 0.25f }; // flung sand is loose: with dust between its grains each card stood there as a pale leg
                 if (Is("glass_frags")) return new Way { As = Draw.Shard }; if (Is("vegetation_01")) return new Way { As = Draw.Leaf };
             }
             bool add = m.IndexOf("_add", StringComparison.Ordinal) >= 0, hit = In("Death") || In("Hit") && !In("Sand") || In("Blade") || In("Drill") || m.IndexOf("blood", StringComparison.Ordinal) >= 0;
             if (m.IndexOf("BackgroundNoFog", StringComparison.Ordinal) >= 0 || In("Lava") || In("Warp") || In("SeaGlide")) return null; // far sky; fumes that glow; the diver's trail
             // Fire: tongues that are drawn out as they rise, and balls of burning gas
-            bool blast = In("xplo") || In("CrashedShip") || In("Impact"); if (Is("fireFlame") || (Is("fireCurl") || Is("fireBall")) && !blast) return new Way { As = Draw.Fire, Series = "flame", Round = true, Rounds = Mathf.Max(0.3f, life) };
-            if (Is("fireCurl") || Is("fireBall")) return new Way { As = Draw.Fire, Series = "fireball", Body = 0.7f };
+            bool blast = In("xplo") || In("CrashedShip") || In("Impact"); if (Is("fireFlame") || (Is("fireCurl") || Is("fireBall")) && !blast) return new Way { As = Draw.Fire, Series = "flame", Round = true, Rounds = Mathf.Max(0.3f, life), Cover = Is("fireBall") ? 3 : 1 }; // the ball is the white-hot heart of a fire
+            if (Is("fireCurl") || Is("fireBall")) return In("CrashedShip") ? new Way { As = Draw.Fire, Series = "fireball", Body = 0.45f, Cover = 2 } : new Way { As = Draw.Fire, Series = "fireball", Body = 0.7f };
             // Blood, sap and ink: threads in the water. Thrown out by a hit, they begin as a ragged cloud.
             if (Is("ink_") || Is("splash_02") && hit) return new Way { As = Draw.Ink, Series = "ink" };
             // Dust and smoke that a blow throws up, once from beginning to end
-            float dark = hit || In("SeamothExplode") || In("LifePod") || In("Extinguisher") ? 0 : In("ThermalVent") ? 0.6f : blast ? 0.65f : 0.55f; // ours are white, as fine powder is; the tints of the game are made for grey pictures
+            float dark = hit || In("SeamothExplode") || In("LifePod") || In("Extinguisher") ? 0 : In("ThermalVent") ? 0.6f : In("CrashedShip") ? 0.5f : blast ? 0.65f : 0.55f; // ours are white, as fine powder is; the tints of the game are made for grey pictures
             if (Is("smoke_impact")) return new Way { As = Draw.Mist, Series = "burst", Cover = In("ThermalVent") ? 2.4f : 1.6f, Body = dark };
             // Everything that billows on
-            if (Is("smoke_") || Is("cloud_01")) return new Way { As = Draw.Mist, Series = hit || (r.name.Length & 1) == 1 ? "puff-2" : "puff", Round = true, Rounds = Rounds(), Cover = hit ? 0.5f : blast ? 1.8f : In("ThermalVent") ? 1.4f : In("Welder") ? 0.2f : 0.85f, Body = dark }; // what a hit throws out is a haze around the threads
+            if (Is("smoke_") || Is("cloud_01")) return new Way { As = Draw.Mist, Series = hit || (r.name.Length & 1) == 1 ? "puff-2" : "puff", Round = true, Rounds = Rounds(), Cover = hit ? 0.5f : blast ? 1.8f : In("ThermalVent") ? 1.4f : In("Welder") ? 0.2f : In("Extinguisher") ? 2.4f : 0.85f, Body = dark }; // what a hit throws out is a haze around the threads
             return null;
         }
         private static void Take(ParticleSystemRenderer r)

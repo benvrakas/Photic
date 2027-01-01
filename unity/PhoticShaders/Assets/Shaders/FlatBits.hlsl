@@ -73,7 +73,7 @@ Out Bit(V i, float4 tint, float2 uv, float2 dx, float2 dy, float fade, float3 p,
     else
     {
         float4 s = Solid(q, own, age, pixel); float3 n = right * s.y + up * s.z, to = -(i.at.y < _FxSunFade.w ? _FxSunWet.xyz : _FxSunDir.xyz);
-        c = float4(saturate(tint.rgb) * LightOn(i.at, p, 0, 1, 1, 1) * s.w * clamp(1 + dot(n, to) * 0.8 + dot(n, float3(0, 1, 0)) * 0.3, 0.25, 2), saturate(s.x * fade * _FlStrong.z * _FlMore.z));
+        c = float4(pow(saturate(tint.rgb), 1 + _FlMore.y) * (1 - _FlMore.y) * LightOn(i.at, p, 0, 1, 1, 1) * s.w * clamp(1 + dot(n, to) * 0.8 + dot(n, float3(0, 1, 0)) * 0.3, 0.25, 2), saturate(s.x * fade * _FlStrong.z * _FlMore.z));
     }
     clip(c.a - 0.0015); if (_FxOn.x > 0) c.rgb = BehindWater(c.rgb, i.at, p, through); return Lay(c, 0, i.screen.z);
 }

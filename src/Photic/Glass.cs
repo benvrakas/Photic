@@ -11,9 +11,11 @@ namespace Photic
     /// The glass of bases, alien containments and fish tanks also bends the view where it has air on one side and water on the other. A pane that is above the waves has air on both sides, so nothing happens there.
     public static class Glass
     {
-        private class Pane { public Renderer On; public int[] Parts; public Material[] Skin; public float[] Plain; public int Seen; public Side Side; public Base Home; public WaterPark Park; public Matrix4x4 To; public Vector4 Shape, Now; public bool Inner; public float Gap; public Vector3 Axis; public Vehicle Craft; public SubRoot Ship; public Matrix4x4 Last, Was; public int LastAt = -9, How; public float Over, Gain, Bend; public Vector4 Seed; public Vector3 EyeAt; public float Step; public int EyeWhen = -9, Id; }
+        private class Pane { public Of Of; public Setting Gains, Bent; public bool Even; /* flat, though without a second pane */ public bool Within; /* the side of a window that faces the room */ public Renderer On; public int[] Parts; public Material[] Skin; public float[] Plain; public int Seen; public Side Side; public Base Home; public WaterPark Park; public Matrix4x4 To; public Vector4 Shape, Now; public bool Inner; public float Gap; public Vector3 Axis; public Vehicle Craft; public SubRoot Ship; public Matrix4x4 Last, Was; public int LastAt = -9, How; public float Front; public float Over, Gain, Bend; public Vector4 Seed; public Vector3 EyeAt; public float Step; public int EyeWhen = -9, Id; }
         /// What a pane parts. Roof: the glass of a containment towards the outside of the base.
         public enum Side { None, Window, Tank, Roof, FishTank, Craft }
+        // Whose glass it is, for the strength of its mirror image. Pod: lifepod and rocket; Wreck: windows of wrecks and abandoned bases; Thing: machines, lockers, laboratory glass and whatever else is see-through.
+        private enum Of { Base, Craft, Pod, Wreck, Alien, Thing }
         /// Tests only: the vehicle the camera is in, without the player.
         public static Component Inside;
         private static readonly Dictionary<int, Pane> _panes = new Dictionary<int, Pane>(); private static readonly List<int> _gone = new List<int>();
@@ -75,7 +77,7 @@ namespace Photic
             r.GetSharedMaterials(_look); int n = 0; for (int i = 0; i < _look.Count; i++) if (Kind(_look[i]) != 0) n++;
             int id = r.GetInstanceID(); if (n == 0) { _panes.Remove(id); return; }
             if (Player.main != null && r.transform.IsChildOf(Player.main.transform)) return; // the diving mask and what the player holds
-            if (!_panes.TryGetValue(id, out var p) || p.Parts.Length != n) { _panes[id] = p = new Pane { On = r, Parts = new int[n], Skin = new Material[n], Plain = new float[n] }; Sort(p); r.GetSharedMaterials(_look); } // Sort uses the same list for other things
+            if (!_panes.TryGetValue(id, out var p) || p.Parts.Length != n) { _panes[id] = p = new Pane { On = r, Parts = new int[n], Skin = new Material[n], Plain = new float[n] }; Sort(p); Belongs(p); r.GetSharedMaterials(_look); } // Sort uses the same list for other things
             p.Seen = _round; n = 0; for (int i = 0; i < _look.Count && n < p.Parts.Length; i++) { int kind = Kind(_look[i]); if (kind != 0) { p.Parts[n] = i; p.Plain[n] = kind == 1 && !_look[i].IsKeywordEnabled("WBOIT") && _look[i].HasProperty("_Color") ? 1 - Mathf.Clamp01(_look[i].color.a) : 1; p.Skin[n++] = Skin(_look[i], kind); } }
         }
         // Where in the pattern of used glass a pane lies: another place for each, and the same one every time the world is loaded.
@@ -94,6 +96,15 @@ namespace Photic
             if (_dirt == null) _dirt = new RenderTexture(2048, 2048, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear) { name = "Photic glass, what lies on it", useMipMap = true, autoGenerateMips = false, wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Trilinear, anisoLevel = 8, hideFlags = HideFlags.HideAndDontSave };
             if (!_dirt.IsCreated()) { _dirt.Create(); c.SetRenderTarget(_dirt); c.DrawProcedural(Matrix4x4.identity, _glass, 6, MeshTopology.Triangles, 3); c.GenerateMips(_dirt); } c.SetGlobalTexture(Dirt, _dirt);
         }
+        // TRIAL(T-175), "glass-border" decides: glass that is flat, as the roof of a large room, which is one shallow piece with slanted sides, is no dome: *Bend, Domes from Outside* does not count for it. Measured by the box around its shape.
+        private static bool Flat(Renderer r)
+        {
+            var g = r.GetComponent<MeshFilter>(); if (g == null || g.sharedMesh == null) return false; var size = Vector3.Scale(g.sharedMesh.bounds.size, r.transform.lossyScale); for (int i = 0; i < 3; i++) size[i] = Mathf.Abs(size[i]);
+            float thin = Mathf.Min(size.x, Mathf.Min(size.y, size.z)), wide = Mathf.Max(size.x, Mathf.Max(size.y, size.z)); return thin < 0.14f * (size.x + size.y + size.z - thin - wide);
+        }
+        private static readonly int Curve = Shader.PropertyToID("_GlassCurve");
+        /// For tests: what a pane was taken for.
+        public static string Told(Renderer r) { if (!_panes.TryGetValue(r.GetInstanceID(), out var p)) return "no pane"; var g = r.GetComponent<MeshFilter>(); return $"{p.Side}{(p.Inner ? ", inner pane" : "")}, faces {(p.Axis == Vector3.zero ? "every way, curved" : p.Axis.ToString("0.00"))}, bend {p.Bend:0.00}, counts as {(p.Even ? "flat" : "curved")}, curved glass {Settings.CurveOn.Value:0.00}, way {p.How}, sides {p.Now.x:0} {p.Now.y:0}, mesh {(g != null && g.sharedMesh != null ? g.sharedMesh.bounds.size.ToString("0.000") : "none")}"; }
         // Is it one of the panes that keep water out, or in?
         private static void Sort(Pane p)
         {
@@ -113,12 +124,46 @@ namespace Photic
             else if (piece.IndexOf("Window", StringComparison.Ordinal) >= 0 || piece.IndexOf("Observatory", StringComparison.Ordinal) >= 0 || piece.IndexOf("Glass", StringComparison.Ordinal) >= 0 || piece.IndexOf("Hatch", StringComparison.Ordinal) >= 0) p.Side = Side.Window;
             // Windows have two panes with air between them, and only the outer one touches the sea. The inner one is flat, the outer one follows the round wall of the room. Taken by itself, the curved one would turn
             // into a mirror near its edges, seen from the water. So the two count as one flat window, which faces from the inner to the outer pane.
-            if (p.Side != Side.Window) return; bool inner = Named(r, "interior"); if (!inner && !Named(r, "exterior")) return;
+            if (p.Side != Side.Window) return; p.Even = Flat(r); bool inner = Named(r, "interior"); if (!inner && !Named(r, "exterior")) return;
             var top = r.transform; while (top.parent != null && !top.parent.name.StartsWith("BaseCell", StringComparison.Ordinal)) top = top.parent;
             Vector3 at = r.bounds.center; Renderer other = null; float least = 1.5f;
             foreach (var o in top.GetComponentsInChildren<Renderer>(true)) if (o != r && Named(o, inner ? "exterior" : "interior") && Is(o)) { float d = Vector3.Distance(o.bounds.center, at); if (d < least && d > 0.05f) { least = d; other = o; } }
             if (other == null) return; p.Inner = inner; p.Axis = (inner ? other.bounds.center - at : at - other.bounds.center).normalized; if (inner) p.Gap = least;
         }
+        private static void Belongs(Pane p)
+        {
+            var r = p.On; bool Is(params string[] words) => Array.Exists(words, w => Named(r, w)); bool built = r.GetComponentInParent<Constructable>() != null; p.Within = Named(r, "inter"); // "interior" and the game's "interrior"
+            if (p.Side == Side.Craft || p.Ship != null && !built) { p.Of = Of.Craft; return; }
+            if (r.GetComponentInParent<Rocket>() != null || r.GetComponentInParent<EscapePod>() != null || Is("rocket")) { p.Of = Of.Pod; return; }
+            if (Is("precursor")) { p.Of = Of.Alien; return; }
+            r.GetSharedMaterials(_look); if (p.Side != Side.None || _look.Exists(IsWater)) { p.Of = Of.Base; return; }
+            bool window = Is("window", "room", "corridor", "observatory", "hatch", "moon_pool"); if (!built && window && r.GetComponentInParent<Base>() != null) { p.Of = Of.Base; return; }
+            bool wreck = Is("abandoned", "starship"); for (var t = r.transform; t != null && !wreck; t = t.parent) wreck = Array.Exists(Wrecks, w => t.name.IndexOf(w, StringComparison.OrdinalIgnoreCase) >= 0);
+            p.Of = wreck && window && !built ? Of.Wreck : Of.Thing;
+        }
+        private static readonly string[] Wrecks = { "wreck", "abandoned", "aurora", "starship" };
+        /// Whether the game shows a film around the player: the fall in the lifepod or the flight of the rocket.
+        private static bool Film => LaunchRocket.isLaunching || uGUI.main != null && uGUI.main.intro != null && uGUI.main.intro.showing;
+        private static Setting MirrorOf(Pane p, bool aboard, bool indoors)
+        {
+            if (Film) return Settings.MirrorFilm; var player = Player.main;
+            if (p.Side == Side.FishTank) return Settings.MirrorTankIn; if (p.Side == Side.Tank || p.Side == Side.Roof) return player != null && player.currentWaterPark != null ? Settings.MirrorTankOut : Settings.MirrorTankIn;
+            switch (p.Of)
+            {
+                case Of.Craft: return aboard || p.Ship != null && player != null && player.GetCurrentSub() == p.Ship ? Settings.MirrorCraftOut : Settings.MirrorCraftIn;
+                case Of.Pod: return p.Within || player != null && player.currentEscapePod != null ? Settings.MirrorPodOut : Settings.MirrorPodIn;
+                case Of.Wreck: return p.Within ? Settings.MirrorWreckOut : Settings.MirrorWreckIn;
+                case Of.Alien: return Settings.MirrorAlien;
+                case Of.Thing: return Settings.MirrorThing;
+                default: return indoors ? Settings.MirrorBaseOut : Settings.MirrorBaseIn; // the water of pools goes with the windows
+            }
+        }
+        /// For tests: the slider a pane's mirror image listens to.
+        public static string CaseOf(Renderer r) => _panes.TryGetValue(r.GetInstanceID(), out var p) && p.Gains != null ? p.Gains.Key : "";
+        /// For tests: the slider for how strongly a pane bends; empty where there is nothing to bend.
+        public static string BendOf(Renderer r) => _panes.TryGetValue(r.GetInstanceID(), out var p) && p.Bent != null && p.Side != Side.None && p.Now.x != p.Now.y ? p.Bent.Key : "";
+        /// For tests: the panes in view, by the slider their mirror image listens to.
+        public static string Cases { get { var by = new SortedDictionary<string, SortedDictionary<string, int>>(); foreach (var p in _panes.Values) if (p.On != null && p.On.enabled && p.On.isVisible && p.Gains != null) { if (!by.TryGetValue(p.Gains.Key, out var l)) by[p.Gains.Key] = l = new SortedDictionary<string, int>(); l.TryGetValue(p.On.name, out int n); l[p.On.name] = n + 1; } var s = ""; foreach (var b in by) { s += (s == "" ? "" : "; ") + b.Key + ":"; foreach (var l in b.Value) s += $" {l.Value} {l.Key},"; } return s; } }
         private static bool Named(Renderer r, string word) { if (r.name.IndexOf(word, StringComparison.OrdinalIgnoreCase) >= 0) return true; r.GetSharedMaterials(_look); foreach (var m in _look) if (m != null && m.name.IndexOf(word, StringComparison.OrdinalIgnoreCase) >= 0) return true; return false; }
         private static void Box(Pane p, MeshFilter g) { var b = g.sharedMesh.bounds; p.To = Matrix4x4.Translate(-b.center) * g.transform.worldToLocalMatrix; p.Shape = new Vector4(b.extents.x, b.extents.y, b.extents.z, 1); }
         // The containment a pane belongs to; it is built after its walls, so this is asked again until it is there.
@@ -138,7 +183,7 @@ namespace Photic
         public static string Sorted { get { var s = ""; foreach (Side k in Enum.GetValues(typeof(Side))) { int n = 0; foreach (var p in _panes.Values) if (p.Side == k) n++; s += $"{(s == "" ? "" : ", ")}{n} {k}"; } return s; } }
         internal static void LookedRound()
         {
-            _gone.Clear(); foreach (var p in _panes) if (p.Value.On == null || p.Value.Seen != _round) _gone.Add(p.Key);
+            Pools.Show(); _gone.Clear(); foreach (var p in _panes) if (p.Value.On == null || p.Value.Seen != _round) _gone.Add(p.Key);
             foreach (int id in _gone) _panes.Remove(id); _round++;
         }
         private static Material Skin(Material theirs, int kind)
@@ -203,14 +248,20 @@ namespace Photic
         private static readonly int Water = Shader.PropertyToID("_GlassWater"), Sides = Shader.PropertyToID("_GlassSides"), To = Shader.PropertyToID("_GlassTo"), From = Shader.PropertyToID("_GlassFrom"), Shape = Shader.PropertyToID("_GlassShape"), Behind = Shader.PropertyToID("_GlassBehind"), Bent = Shader.PropertyToID("_GlassBent"), Axis = Shader.PropertyToID("_GlassAxis"), Tint = Shader.PropertyToID("_GlassTint"), Veil = Shader.PropertyToID("_GlassVeil"), How = Shader.PropertyToID("_GlassHow"), Over = Shader.PropertyToID("_GlassOver"), Gain = Shader.PropertyToID("_GlassGain"), Marks = Shader.PropertyToID("_GlassMarks"), Bend = Shader.PropertyToID("_GlassBend");
         private static readonly HarmonyLib.AccessTools.FieldRef<WBOIT, Material> Laid = HarmonyLib.AccessTools.FieldRefAccess<WBOIT, Material>("compositeMaterial"); private static readonly RenderTargetIdentifier[] _layers = new RenderTargetIdentifier[2];
         private static readonly int Was = Shader.PropertyToID("_GlassWas");
-        private static readonly List<Pane> _bends = new List<Pane>();
+        private static readonly List<Pane> _bends = new List<Pane>(), _wetFront = new List<Pane>(); // the second: panes with water on the eye's side, see BeforeGlass.cs
 
+        // Where a box is in the picture, in points, with a little room around it.
+        private static Rect OnScreen(Camera cam, Bounds b)
+        {
+            int w = cam.pixelWidth, h = cam.pixelHeight; float x0 = w, x1 = 0, y0 = h, y1 = 0; for (int k = 0; k < 8; k++) { var v = cam.WorldToViewportPoint(b.center + Vector3.Scale(b.extents, new Vector3((k & 1) * 2 - 1, (k & 2) - 1, (k >> 2) * 2 - 1))); if (v.z < 0.05f) return new Rect(0, 0, w, h); x0 = Mathf.Min(x0, v.x * w); x1 = Mathf.Max(x1, v.x * w); y0 = Mathf.Min(y0, v.y * h); y1 = Mathf.Max(y1, v.y * h); }
+            return Rect.MinMaxRect(Mathf.Clamp(x0 - 4, 0, w), Mathf.Clamp(y0 - 4, 0, h), Mathf.Clamp(x1 + 4, 0, w), Mathf.Clamp(y1 + 4, 0, h));
+        }
         internal static void Forget()
         {
             if (_camera != null) { _camera.RemoveCommandBuffer(CameraEvent.AfterLighting, _draw); _camera.RemoveCommandBuffer(CameraEvent.AfterLighting, _fill); _camera.RemoveCommandBuffer(CameraEvent.AfterForwardAlpha, _bend); _camera.RemoveCommandBuffer(CameraEvent.AfterForwardAlpha, _add); if (_move != null) _camera.RemoveCommandBuffer(CameraEvent.BeforeImageEffects, _move); }
             _camera = null; _movesIn = null; _traced = 0; Drawn = 0; Aboard = null;
             foreach (var t in new[] { _place, _found, _mirror[0], _mirror[1], _shine }) if (t != null) { t.Release(); UnityEngine.Object.Destroy(t); }
-            _place = _found = _mirror[0] = _mirror[1] = _shine = null;
+            BeforeGlass.Release(); _place = _found = _mirror[0] = _mirror[1] = _shine = null;
         }
 
         /// Lines up this frame's drawing, and tells the plugin what to trace with the next frame.
@@ -226,10 +277,10 @@ namespace Photic
                 _camera = cam; cam.AddCommandBuffer(CameraEvent.AfterLighting, _draw); cam.AddCommandBuffer(CameraEvent.AfterLighting, _fill); Illumination.Reorder = true; cam.AddCommandBuffer(CameraEvent.AfterForwardAlpha, _bend); cam.AddCommandBuffer(CameraEvent.AfterForwardAlpha, _add);
             }
             _draw.Clear(); _fill.Clear(); _add.Clear(); int next = 0; Shader.SetGlobalFloat("_GlassHigh", 1 + 5 * Weather.Waves * Sea.NormalHeight); PaintDirt(_draw); float worn = Settings.Worn; foreach (var c in new[] { _draw, _add }) { c.SetGlobalVector(Worn, new Vector4(Settings.WornRough, Settings.WornSmudge, Settings.WornScratch, Settings.WornMarks) * worn); c.SetGlobalVector(Wave, new Vector4(Settings.WornWave * worn, Settings.WornDust * worn)); } var pilot = Player.main; bool marked = MarkOwn(cam, Inside != null ? Inside as Vehicle : pilot != null ? pilot.GetVehicle() : null); _both[0] = _place; _both[1] = _found != null ? _found : _place; if (_found != null) _draw.SetRenderTarget(_both, _place); else _draw.SetRenderTarget(_place); _draw.ClearRenderTarget(true, true, Color.clear); _draw.SetRenderTarget(_place); _draw.SetGlobalFloat("_GlassSky", Sea.SkyFromBelow); _draw.SetGlobalFloat("_GlassTall", h); _draw.SetGlobalVector(Sides, new Vector4(0, 0, 0, Ocean.GetOceanLevel()));
-            if (_found != null) _fill.SetRenderTarget(_both, _place); else _fill.SetRenderTarget(_place); foreach (var c in new[] { _draw, _add }) { c.SetGlobalFloat("_GlassCurve", Settings.CurveOn); c.SetGlobalFloat("_GlassHow", 0); }
+            if (_found != null) _fill.SetRenderTarget(_both, _place); else _fill.SetRenderTarget(_place); foreach (var c in new[] { _draw, _add }) c.SetGlobalFloat("_GlassHow", 0);
             _newest = _next; _next = 1 - _next; _traced = Math.Min(_traced + 1, 3); bool ready = _traced > 1; var shown = _mirror[Illumination.InFrame ? _next : _newest];
 
-            Drawn = 0; Vector3 eye = cam.transform.position; float least = 0.004f * Mathf.Tan(cam.fieldOfView * 0.5f * Mathf.Deg2Rad);
+            Drawn = 0; float reach = 0; Vector3 eye = cam.transform.position; float least = 0.004f * Mathf.Tan(cam.fieldOfView * 0.5f * Mathf.Deg2Rad);
             if (ready)
             {
                 var a = fog.Aim_; bool dry = Player.main != null && Player.main.IsInsideWalkable(), lent = fog.Lend(_glass), wet = !dry && lent; _glass.SetFloat("_GlassFogged", lent ? 1 : 0); if (lent) fog.LendBeams(_glass); // no water between the eye and a pane in the same room
@@ -238,7 +289,7 @@ namespace Photic
                 if (wet) foreach (var m in _waters.Values) if (m != null) fog.Lend(m);
             }
             // Where the eye is: in the dry of a base, in a containment, or outside.
-            var player = Player.main; var sub = player != null ? player.GetCurrentSub() : null; var room = sub != null ? sub.GetComponent<Base>() : null; var park = player != null ? player.currentWaterPark : null; bool flooded = park == null && room != null && player.IsUnderwater(); float sea = Ocean.GetOceanLevel(); _bends.Clear(); var ride = Inside != null ? Inside : player != null ? (Component)player.GetVehicle() : null; bool indoors = room != null || sub != null || ride != null; var around = ride != null ? ride : sub != null && sub.isCyclops ? sub : null; bool rode = Rode(around != null ? around.transform : null, around is SubRoot, ref f);
+            var player = Player.main; var sub = player != null ? player.GetCurrentSub() : null; var room = sub != null ? sub.GetComponent<Base>() : null; var park = player != null ? player.currentWaterPark : null; bool flooded = park == null && room != null && player.IsUnderwater(); float sea = Ocean.GetOceanLevel(); _bends.Clear(); _wetFront.Clear(); Rect frame = default; var ride = Inside != null ? Inside : player != null ? (Component)player.GetVehicle() : null; bool indoors = room != null || sub != null || ride != null; var around = ride != null ? ride : sub != null && sub.isCyclops ? sub : null; bool rode = Rode(around != null ? around.transform : null, around is SubRoot, ref f);
             if (ready)
             {
                 _fogAim = fog.Aim_; bool moves = f.PrevEye.w > 0 && Moves(cam, f); if (!moves && _movesIn != null) { cam.RemoveCommandBuffer(CameraEvent.BeforeImageEffects, _move); _movesIn = null; }
@@ -246,18 +297,18 @@ namespace Photic
             }
             foreach (var p in _panes.Values)
             {
-                if (p.On == null || !p.On.enabled || !p.On.isVisible) continue;
+                if (p.On == null || !p.On.enabled || !p.On.isVisible || Pools.Covered(p.On)) continue;
                 var b = p.On.bounds; float far = Mathf.Sqrt(b.SqrDistance(eye)); if (b.extents.magnitude < far * least) continue; Drawn++;
                 Vector4 sides = new Vector4(0, 0, 0, sea);
                 // A vehicle takes its windows along. What was traced a frame ago belongs to where the pane was then.
                 bool moves = p.Side == Side.Craft; if (moves) { var here = p.On.localToWorldMatrix; p.Was = !Illumination.InFrame && p.LastAt == Time.frameCount - 1 ? p.Last * here.inverse : Matrix4x4.identity; p.Last = here; p.LastAt = Time.frameCount; }
                 bool at = room != null && room == p.Home; bool aboard = moves && (p.Ship != null ? Inside == p.Ship || sub == p.Ship : ride != null && ride == p.Craft);
-                var how = moves ? aboard ? Settings.CraftOut : Settings.CraftIn : p.Side == Side.Window ? at ? Settings.BaseOut : Settings.BaseIn : Settings.TankBend; p.How = Settings.Bends(how) ? how.Int : 0; p.Bend = Settings.StrengthOf(how); if (p.How > 1 && far > Settings.BendFar) p.How = 1;
-                p.Gain = indoors ? Settings.MirrorIn : Settings.MirrorOut; p.Over = at || aboard ? 0 : 1;
+                var how = moves ? aboard ? Settings.CraftOut : Settings.CraftIn : p.Side == Side.Window ? at ? Settings.BaseOut : Settings.BaseIn : Settings.TankBend; var bend = p.Side == Side.Tank || p.Side == Side.Roof ? park != null ? Settings.BendTankOut : Settings.BendTankIn : p.Side == Side.FishTank ? Settings.BendTankIn : Settings.StrengthOf(how); p.How = Settings.Bends(how, bend) ? how.Int : 0; p.Bend = bend; p.Bent = bend; if (p.How > 1 && far > Settings.BendFar) p.How = 1;
+                p.Gains = MirrorOf(p, aboard, indoors); p.Gain = p.Gains; p.Over = at || aboard ? 0 : 1;
                 if (p.Side != Side.None && p.How > 0 && (!moves || p.Craft == null || !p.Craft.docked && !p.Craft.precursorOutOfWater))
                 {
                     Fill(p); float air = flooded ? 1 : 0; bool home = room != null && room == p.Home, tank = p.Shape.w > 0;
-                    if (moves) sides = (p.Ship != null ? Inside == p.Ship || sub == p.Ship : Inside == p.Craft || player != null && player.GetVehicle() == p.Craft) ? new Vector4(0, 2, 0, sea) : new Vector4(room != null && !flooded ? 0 : 2, 0, 0, sea);
+                    if (moves) sides = aboard ? new Vector4(0, 2, 0, sea) : new Vector4(room != null && !flooded ? 0 : 2, 0, 0, sea);
                     else if (p.Side == Side.Window) sides = home && park == null ? new Vector4(air, 2, 0, sea) : home ? new Vector4(0, 2, 0, sea) : new Vector4(2, 0, 0, sea);
                     else if (p.Side == Side.FishTank) sides = new Vector4(air, 1, tank ? 1 : 0, sea);
                     else if (park != null) sides = new Vector4(1, p.Side == Side.Roof ? 2 : 0, 0, sea);
@@ -266,9 +317,12 @@ namespace Photic
                     if (moves) p.Shape = new Vector4(marked && p.Craft != null && p.Craft == Aboard ? 1 : 0, 0, 0, aboard ? 3 : 0); // see _GlassShape
                     if (ready && sides.x != sides.y && !p.Inner) _bends.Add(p);
                 }
+                // Before a pane of the sea, not of the room or the vehicle around the eye.
+                float front = p.Side == Side.None || p.Inner ? 0 : moves ? aboard || room != null && !flooded ? 0 : 2 : at || p.Side == Side.FishTank || p.Side == Side.Tank ? park != null || flooded ? 1 : 0 : 2;
+                if (front > 0 && eye.y < sea + 1) { p.Front = front; _wetFront.Add(p); reach = Mathf.Max(reach, far + 2 * b.extents.magnitude); var part = OnScreen(cam, b); frame = _wetFront.Count == 1 ? part : Rect.MinMaxRect(Mathf.Min(frame.xMin, part.xMin), Mathf.Min(frame.yMin, part.yMin), Mathf.Max(frame.xMax, part.xMax), Mathf.Max(frame.yMax, part.yMax)); }
                 Vector4 axis = p.Axis; axis.w = p.Axis != Vector3.zero ? 1 : 0;
                 p.Id = _found != null && p.How == 2 && sides.x != sides.y && !p.Inner ? 1 + next++ % 60 : 0; _fill.SetGlobalFloat(Id_, p.Id); _fill.SetGlobalFloat(Step_, Moved(p, eye)); _draw.SetGlobalFloat(Over, p.Over);
-                _fill.SetGlobalVector(Seed, p.Seed); if (ready) _add.SetGlobalVector(Seed, p.Seed); _fill.SetGlobalVector(Sides, sides); _fill.SetGlobalVector(Axis, axis); _fill.SetGlobalFloat(How, Mathf.Clamp(p.How - 1, 0, 2)); _fill.SetGlobalFloat(Over, p.Over); _fill.SetGlobalFloat(Bend, p.Bend); _fill.SetGlobalVector(Marks, new Vector4(fine && (p.How == 3 || p.How == 4 && Settings.BendRate.Int == 0) ? 1 : 0, p.Gain <= 0 ? 1 : 0, rode && aboard ? 1 : 0, p.How == 2 ? 1 : 0)); if (ready) { _add.SetGlobalFloat(Over, p.Over); _add.SetGlobalFloat(Bend, p.Bend); _add.SetGlobalFloat(Gain, p.Gain); } _fill.SetGlobalVector(Shape, moves || sides.z > 0 ? p.Shape : Vector4.zero); if (sides.z > 0) { _fill.SetGlobalMatrix(To, p.To); _fill.SetGlobalMatrix(From, p.To.inverse); } if (ready) { _add.SetGlobalFloat("_GlassStays", moves && !(rode && aboard) ? 0 : 1); _add.SetGlobalVector(Sides, sides); _add.SetGlobalVector(Axis, axis); _add.SetGlobalMatrix(Was, moves ? p.Was : Matrix4x4.identity); } p.Now = sides;
+                _fill.SetGlobalVector(Seed, p.Seed); if (ready) _add.SetGlobalVector(Seed, p.Seed); _fill.SetGlobalVector(Sides, sides); _fill.SetGlobalVector(Axis, axis); _fill.SetGlobalFloat(How, Mathf.Clamp(p.How - 1, 0, 2)); _fill.SetGlobalFloat(Over, p.Over); _fill.SetGlobalFloat(Bend, p.Bend); _fill.SetGlobalFloat(Curve, p.Even ? 1 : Settings.CurveOn); _fill.SetGlobalVector(Marks, new Vector4(fine && (p.How == 3 || p.How == 4 && Settings.BendRate.Int == 0) ? 1 : 0, p.Gain <= 0 ? 1 : 0, rode && aboard ? 1 : 0, p.How == 2 ? 1 : 0)); if (ready) { _add.SetGlobalFloat(Over, p.Over); _add.SetGlobalFloat(Bend, p.Bend); _add.SetGlobalFloat(Curve, p.Even ? 1 : Settings.CurveOn); _add.SetGlobalFloat(Gain, p.Gain); } _fill.SetGlobalVector(Shape, moves || sides.z > 0 ? p.Shape : Vector4.zero); if (sides.z > 0) { _fill.SetGlobalMatrix(To, p.To); _fill.SetGlobalMatrix(From, p.To.inverse); } if (ready) { _add.SetGlobalFloat("_GlassStays", moves && !(rode && aboard) ? 0 : 1); _add.SetGlobalVector(Sides, sides); _add.SetGlobalVector(Axis, axis); _add.SetGlobalMatrix(Was, moves ? p.Was : Matrix4x4.identity); } p.Now = sides;
                 for (int i = 0; i < p.Parts.Length; i++)
                 {
                     float water = p.Skin[i] == _glass ? 0 : 1;
@@ -276,25 +330,32 @@ namespace Photic
                     if (ready) { _add.SetGlobalFloat(Water, water); _add.DrawRenderer(p.On, p.Skin[i], p.Parts[i], 1); }
                 }
             }
+            // See-through things, the panes' own tint among them, wait in two layers that the game lays over the picture at the very end.
+            var veils = cam.GetComponent<WBOIT>(); var laid = veils != null && veils.enabled ? Laid(veils) : null; bool layered = laid != null && veils.GetTextureA() != null && veils.GetTextureB() != null;
+            var panes = ready && layered ? BeforeGlass.Wanted(cam, reach, eye) : null; if (panes == null) BeforeGlass.Rest(); bool through = false; foreach (var p in _bends) through |= p.Over == 0; // out of a cockpit or a room: what is before other panes bends along
+            if (panes != null)
+            {
+                _fill.SetRenderTarget(panes); _fill.ClearRenderTarget(true, true, Color.clear); _fill.SetGlobalFloat(Water, 0); foreach (var p in _wetFront) { _fill.SetGlobalVector(Sides, new Vector4(p.Front, 0, 0, sea)); for (int i = 0; i < p.Parts.Length; i++) if (p.Skin[i] == _glass) _fill.DrawRenderer(p.On, _glass, p.Parts[i], 10); }
+                if (!through) { BeforeGlass.Panes(_add, _glass, laid, veils.GetTextureA(), veils.GetTextureB()); BeforeGlass.Fill(_add, BuiltinRenderTextureType.CameraTarget, laid, veils.GetTextureA(), frame); }
+            }
             _bend.Clear(); NativeRays.Time(_bend, NativeRays.Part.GlassDrawing, false); NativeRays.Time(_add, NativeRays.Part.GlassDrawing, true); // _bend runs right before _add
             if (_bends.Count > 0)
             {
                 // They all look at the same picture: the one from before the first of them was drawn.
                 _bend.GetTemporaryRT(Behind, -1, -1, 0, FilterMode.Bilinear, RenderTextureFormat.DefaultHDR, RenderTextureReadWrite.Linear); 
-                // See-through things, the panes' own tint among them, wait in two layers that the game lays over the picture at the very end. They have to bend as well, so they are laid over it here, and taken out of the layers where a pane bends.
-                var veils = cam.GetComponent<WBOIT>(); var laid = veils != null && veils.enabled ? Laid(veils) : null; bool layered = laid != null && veils.GetTextureA() != null && veils.GetTextureB() != null;
-                if (layered) _bend.Blit(BuiltinRenderTextureType.CameraTarget, Behind, laid); else _bend.Blit(BuiltinRenderTextureType.CameraTarget, Behind); _bend.SetGlobalTexture(Behind, Behind);
+                // The see-through things have to bend as well, so they are laid over it here, and taken out of the layers where a pane bends.
+                if (layered) _bend.Blit(BuiltinRenderTextureType.CameraTarget, Behind, laid); else _bend.Blit(BuiltinRenderTextureType.CameraTarget, Behind); _bend.SetGlobalTexture(Behind, Behind); if (panes != null && through) BeforeGlass.Fill(_bend, Behind, laid, veils.GetTextureA(), frame);
                 // What the layers do to light from behind: the share they let through and what they add. For what a ray brings.
-                foreach (int t in new[] { Tint, Veil }) { _bend.GetTemporaryRT(t, -2, -2, 0, FilterMode.Bilinear, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear); var plain = t == Tint ? Texture2D.whiteTexture : Texture2D.blackTexture; if (layered) _bend.Blit(plain, t, laid); else _bend.Blit(plain, t); _bend.SetGlobalTexture(t, t); }
+                foreach (int t in new[] { Tint, Veil }) { _bend.GetTemporaryRT(t, -2, -2, 0, FilterMode.Bilinear, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear); var plain = t == Tint ? Texture2D.whiteTexture : Texture2D.blackTexture; if (layered) _bend.Blit(plain, t, laid); else _bend.Blit(plain, t); if (panes != null && through) BeforeGlass.Over(_bend, t); _bend.SetGlobalTexture(t, t); }
                 _bend.GetTemporaryRT(Bent, -1, -1, 24, FilterMode.Point, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear); _bend.SetRenderTarget(Bent); _bend.ClearRenderTarget(true, true, Color.clear);
-                var a = fog.Aim_; _bend.SetGlobalTexture("_GlassPlace", _place); _bend.SetGlobalTexture("_GlassMirror", shown); _bend.SetGlobalFloat(Water, 0); _bend.SetGlobalFloat("_GlassCurve", Settings.CurveOn); _bend.SetGlobalFloat("_GlassSky", Sea.SkyFromBelow);
+                var a = fog.Aim_; _bend.SetGlobalTexture("_GlassPlace", _place); _bend.SetGlobalTexture("_GlassMirror", shown); _bend.SetGlobalFloat(Water, 0); _bend.SetGlobalFloat("_GlassSky", Sea.SkyFromBelow);
                 _bend.SetGlobalVector("_GlassEye", a.Eye - (Vector3)a.Move); _bend.SetGlobalVector("_GlassX", a.LastX); _bend.SetGlobalVector("_GlassY", a.LastY); _bend.SetGlobalVector("_GlassZ", a.LastZ);
                 _bend.SetGlobalTexture("_GlassFound", _found != null ? (Texture)_found : Texture2D.blackTexture);
                 foreach (var p in _bends) { _bend.SetGlobalVector(Sides, p.Now); _bend.SetGlobalFloat(Over, p.Over); for (int i = 0; i < p.Parts.Length; i++) if (p.Skin[i] == _glass) _bend.DrawRenderer(p.On, _glass, p.Parts[i], 8); }
                 foreach (var p in _bends)
                 {
                     _bend.SetGlobalFloat(Id_, p.Id);
-                    _bend.SetGlobalVector(Seed, p.Seed); _bend.SetGlobalMatrix(Was, p.Side == Side.Craft ? p.Was : Matrix4x4.identity); _bend.SetGlobalVector(Sides, p.Now); _bend.SetGlobalFloat(How, Mathf.Clamp(p.How - 1, 0, 2)); _bend.SetGlobalFloat(Over, p.Over); _bend.SetGlobalFloat(Bend, p.Bend); _bend.SetGlobalFloat(Gain, p.Gain); _bend.SetGlobalVector(Axis, new Vector4(p.Axis.x, p.Axis.y, p.Axis.z, p.Axis != Vector3.zero ? 1 : 0)); _bend.SetGlobalMatrix(To, p.To); _bend.SetGlobalMatrix(From, p.To.inverse); _bend.SetGlobalVector(Shape, p.Shape);
+                    _bend.SetGlobalVector(Seed, p.Seed); _bend.SetGlobalMatrix(Was, p.Side == Side.Craft ? p.Was : Matrix4x4.identity); _bend.SetGlobalVector(Sides, p.Now); _bend.SetGlobalFloat(How, Mathf.Clamp(p.How - 1, 0, 2)); _bend.SetGlobalFloat(Over, p.Over); _bend.SetGlobalFloat(Bend, p.Bend); _bend.SetGlobalFloat(Curve, p.Even ? 1 : Settings.CurveOn); _bend.SetGlobalFloat(Gain, p.Gain); _bend.SetGlobalVector(Axis, new Vector4(p.Axis.x, p.Axis.y, p.Axis.z, p.Axis != Vector3.zero ? 1 : 0)); _bend.SetGlobalMatrix(To, p.To); _bend.SetGlobalMatrix(From, p.To.inverse); _bend.SetGlobalVector(Shape, p.Shape);
                     for (int i = 0; i < p.Parts.Length; i++) if (p.Skin[i] == _glass) { _bend.SetGlobalFloat("_GlassPlain", p.Plain[i]); _bend.DrawRenderer(p.On, _glass, p.Parts[i], 2); }
                 }
                 _bend.SetGlobalTexture(Bent, Bent); _bend.SetRenderTarget(BuiltinRenderTextureType.CameraTarget); _bend.DrawProcedural(Matrix4x4.identity, _glass, 3, MeshTopology.Triangles, 3);

@@ -111,16 +111,17 @@ namespace Photic
         internal static void Water(bool ours) { if (ours == _ours) return; _ours = ours; foreach (var w in UnityEngine.Object.FindObjectsOfType<BaseWaterPlane>()) Flood(w); }
 
         // ---- Pockets of air under water ----
-        // The game's kinds of water that are air: places one walks in, by the triggers in their doors (PrecursorDoorMotorModeSetter: ForceWalk inside, Auto outside), or without any loss in the game's own list. Known by name, so that they are clear at once and from everywhere, also from the flooded side of a door.
-        // Not in here: Precursor_Gun_MoonPoolWater, PrecursorCache (flooded, its door says None), Precursor_LostRiverBase, PrecursorCave_GhostTree, Prison_Aquarium and its parts.
-        private static readonly HashSet<string> _pockets = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Precursor_Gun_InnerRooms", "Precursor_Gun_OuterRooms", "Precursor_Gun_ControlRoom", "Precursor_LavaCastleBase", "PrecursorThermalRoom", "Prison_Antechamber", "Prison_Moonpool", "Prison_UpperRoom", "PrecursorCave_MushroomForest", "PrecursorCave_KooshZone", "PrecursorCave_Cragfield" };
-        internal static bool Dry(string water) => _pockets.Contains(water);
-        /// Large boxes around the gun that only say that no loot lies there. The game's list of waters does not have the name, so they got its neutral water, green with the light of the strips, between the rooms and in their walls (KI-111). See WaterMap.NameAt.
-        // TRIAL(T-136): decided by air-inside:rooms, dry rooms clear from everywhere and the moonpool still water.
-        internal const string Wrap = "Precursor_Gun_NoLoot"; internal const float WrapDry = 8;
+        private static readonly HashSet<string> _pockets = new HashSet<string>(StringComparer.OrdinalIgnoreCase); private static float _asked;
         /// Changes when WaterMap has to look at its levels again.
-        internal static float Stamp => Settings.RoomsOn.On ? 1000 + Settings.AirAmount : 0;
+        internal static float Stamp => Settings.RoomsOn.On ? 1000 + _pockets.Count * 10 + Settings.AirAmount : 0;
         /// How thick a kind of water is made: by its region, or as thin as the air at the surface where there is air. loss: per metre, in the game.
-        internal static float Level(string water, float loss) => Settings.RoomsOn.On && Dry(water) ? Mathf.Clamp(SurfaceHaze * Settings.AirAmount / Mathf.Max(loss, 1e-6f), 1e-4f, 1) : RegionFog.Of(water);
+        internal static float Level(string water, float loss) => Settings.RoomsOn.On && _pockets.Contains(water) ? Mathf.Clamp(SurfaceHaze * Settings.AirAmount / Mathf.Max(loss, 1e-6f), 1e-4f, 1) : RegionFog.Of(water);
+        /// Where the player walks in the dry under water, the game's kind of water there is air. Only names of alien places: a door switches a moment before one is through it.
+        internal static void Learn(Vector3 eye, WaterMap map)
+        {
+            if (Time.unscaledTime < _asked) return; _asked = Time.unscaledTime + 0.5f; var p = Player.main; if (p == null || p.IsInsideWalkable() || eye.y > Ocean.GetOceanLevel()) return;
+            string name = map.NameHere(eye); if (!p.precursorOutOfWater) { if (_pockets.Remove(name)) Plugin.Log.LogInfo("rooms: water in " + name); return; } // another place of that name, and one swims there
+            if (name.StartsWith("precursor", StringComparison.OrdinalIgnoreCase) && name.IndexOf("water", StringComparison.OrdinalIgnoreCase) < 0 && _pockets.Add(name)) Plugin.Log.LogInfo("rooms: air in " + name);
+        }
     }
 }

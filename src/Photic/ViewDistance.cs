@@ -20,7 +20,9 @@ namespace Photic
         /// Up to here the world is loaded for certain, in metres: what the slider says, less the half block by which its end can lie nearer. Under water the Distance Fade closes here (WaterFog.Haze).
         public static float Edge { get; private set; } = 192;
         private static int _side = 7, _last = 8, _maps = 7; // blocks of the third terrain level, of the fourth and of the map, from one side to the other
-        private static void Measure() => Edge = Sure(_side, (int)Block);
+        private static void Measure() { Edge = Sure(_side, (int)Block); LandEdge = Settings.FullMap.On ? 5000 : Sure(_last, 128); }
+        /// The same for the ground alone, which is loaded farther than the things on it.
+        internal static float LandEdge { get; private set; } = 352;
         // The nearest end of a level for the worst place of the player. A block also needs the map around it, which comes in blocks of 160 m, and at some settings that ends first.
         private static float Sure(int side, int block)
         {
@@ -104,12 +106,17 @@ namespace Photic
             h.Patch(AccessTools.Method(typeof(WorldStreamer), "CreateStreamers"), prefix: new HarmonyMethod(typeof(ViewDistance), nameof(Free)));
             h.Patch(AccessTools.EnumeratorMoveNext(AccessTools.Method(typeof(LargeWorldEntity), "UpdateFading")), transpiler: new HarmonyMethod(typeof(ViewDistance), nameof(SlowThings)));
             h.Patch(AccessTools.Method(typeof(ClipmapChunk), "ManagedUpdate"), transpiler: new HarmonyMethod(typeof(ViewDistance), nameof(SlowGround)));
+            foreach (var name in new[] { "SetRenderersFadeAmount", "SetRenderersEnabled" }) h.Patch(AccessTools.Method(typeof(ClipmapChunk), name), postfix: new HarmonyMethod(typeof(ViewDistance), name == "SetRenderersEnabled" ? nameof(ThinOn) : nameof(Thin)));
             h.Patch(AccessTools.Method(typeof(ClipmapLevel), "UpdateCenter"), prefix: new HarmonyMethod(typeof(ViewDistance), nameof(Center)));
         }
 
         // The game dissolves new things and terrain in over half a second, which is too short to hide them. Both times are fixed numbers in its code.
         private static float FadeTime() => Mathf.Max(0.05f, Settings.FadeIn);
         private static float FadeSpeed() => 1 / FadeTime();
+        // Ground that is nearly gone is switched off. The game leaves the coarser shape on for two seconds at a fade of 0.001. Its pattern has 16 steps, so a sixteenth of the points is still drawn, and a picture without the pattern shows all of it.
+        private const float Thinnest = 1 / 16f;
+        private static void Thin(List<MeshRenderer> __0, float __1) { foreach (var r in __0) r.enabled = __1 >= Thinnest; }
+        private static void ThinOn(List<MeshRenderer> __0, bool __1, float __2) { if (__1 && __2 < Thinnest) foreach (var r in __0) r.enabled = false; }
         public static int Slowed { get; private set; }
         private static IEnumerable<CodeInstruction> SlowThings(IEnumerable<CodeInstruction> code) => Swap(code, 0.5f, nameof(FadeTime));
         private static IEnumerable<CodeInstruction> SlowGround(IEnumerable<CodeInstruction> code) => Swap(code, 2f, nameof(FadeSpeed));

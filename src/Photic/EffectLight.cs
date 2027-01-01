@@ -14,7 +14,6 @@ namespace Photic
         private static readonly string[] Lit = { "smoke", "ink_", "splash", "water", "bubble", "dust", "sand", "silt", "mud", "debris", "foam", "drip", "blob", "spray", "steam", "seaglide_1st_tube", "ahes_01", "dots_cloud", "cloud_01", "vegetation_01_sheet_alpha", "glass_frags" };
         private static readonly string[] Own = { "elec", "fire", "flame", "spark", "glow", "beam", "scan", "laser", "holo", "flare", "lava", "energy", "nofog", "explo", "map", "screen", "ember", "light", "ghost", "forcefield" }; // "Lit" at the end of a name is cut off before
         private static readonly string[] Puffy = { "smoke", "ink_", "dust", "sand", "ahes", "cloud" }; // every picture is a round puff, with a bright and a dark side
-        private static readonly string[] Loose = { "dots_cloud", "sand_" }; // TRIAL(T-127): not these: loose grains all over the card. As a ball each card had a bright top and a dark bottom (KI-103). flat-effects:sand-fall decides
         private const string Thin = "waterBlob_01_sheet_premul_underwaterClipClose"; // the Seaglide's trail lets nearly all of the picture through, so in weak light nothing was left of it. It gets five times as much of it as other wisps
         private const string Theirs = "UWE/Particles/UBER", BigSmoke = "FX/WBOIT-fireball-Triplanar-VertexLit"; private static Shader _plain, _flat, _theirs, _smoke, _theirSmoke; // particles, those that Flat.cs draws anew; the smoke of big fires, on meshes
         private static Shader Ours => Flat.On ? _flat : _plain; private static bool IsOurs(Shader s) => s != null && (s == _plain || s == _flat);
@@ -43,7 +42,7 @@ namespace Photic
             if (!copy && (shader == null || shader != _theirs && shader.name != Theirs)) { _others.Add(id); return null; } if (!copy) _theirs = shader;
             bool Key(string k) => m.IsKeywordEnabled(k); string name = m.name.Replace(" (Instance)", ""), plain = name.EndsWith("Lit", StringComparison.Ordinal) ? name.Substring(0, name.Length - 3) : name; bool In(string[] all) => all.Any(n => plain.IndexOf(n, StringComparison.OrdinalIgnoreCase) >= 0);
             if (!copy && (!Key("WBOIT") || Key("FX_TRIPLANAR") || Key("FX_NOFOG") || !In(Lit) || In(Own))) { _others.Add(id); return null; }
-            return _skins[id] = new Skin { On = m, Was = copy ? _theirs : shader, Puffy = In(Puffy) && !In(Loose) };
+            return _skins[id] = new Skin { On = m, Was = copy ? _theirs : shader, Puffy = In(Puffy) };
         }
         private static void Dress(Skin s)
         {
@@ -54,13 +53,15 @@ namespace Photic
             int queue = m.renderQueue; m.shader = ours; if (m.renderQueue != queue) m.renderQueue = queue; float K(string k) => m.IsKeywordEnabled(k) ? 1 : 0;
             m.SetVector(A, new Vector4(K("FX_SOFTEDGES"), K("FX_NEARCLIP"), K("FX_UNDERWATER"), K("FX_UNDERFLOOD"))); m.SetVector(B, new Vector4(K("FX_ADDFOG"), K("FX_DEFORM"), K("FX_SCROLL"), K("FX_MULMAP"))); m.SetVector(C, new Vector4(K("FX_ALPHAPOW"), K("FX_REFRACTMAP"), K("FX_FRESNELCLIP"), K("FX_TRAILNOISE")));
         }
+        /// Whether an effect is drawn with our shader right now.
+        internal static bool Worn(Renderer r) => Worn(r.sharedMaterial); internal static bool Worn(Material m) => m != null && IsOurs(m.shader);
         /// For Flat.cs: gives the material of a system our shader at once. False when it is none of those that get our light.
         internal static bool Accept(ParticleSystemRenderer r) { var s = Find(r.sharedMaterial); if (s == null || s.Smoke) return false; if (_on && !_lent) Dress(s); return true; }
         /// For Flat.cs: a material that is none of ours, such as fire, as a copy with its shader; the game's own stays untouched.
         internal static Material Copy(Material m) { if (_copies.TryGetValue(m.GetInstanceID(), out var c) && c != null) return c; c = new Material(m) { name = m.name, hideFlags = HideFlags.HideAndDontSave }; Dress(c, _flat); return _copies[m.GetInstanceID()] = c; }
         private static readonly Dictionary<int, Material> _copies = new Dictionary<int, Material>();
         private static void Undress() { foreach (var s in _skins.Values) if (s.On != null && (s.Smoke ? s.On.shader == _smoke : IsOurs(s.On.shader))) { int queue = s.On.renderQueue; s.On.shader = s.Was; if (s.On.renderQueue != queue) s.On.renderQueue = queue; } }
-        internal static void PutBack() { if (!_on) return; _on = false; SmokeShade.PutBack(); Flat.PutBack(); foreach (var r in Particles.All) if (r != null) Find(r.sharedMaterial); if (!_lent) Undress(); _lent = false; } // the materials stay known: getting the list of all in the game takes 20 ms
+        internal static void PutBack() { if (!_on) return; _on = false; Flat.PutBack(); foreach (var r in Particles.All) if (r != null) Find(r.sharedMaterial); if (!_lent) Undress(); _lent = false; } // the materials stay known: getting the list of all in the game takes 20 ms
         /// Called once for every see-through thing in the world, with its materials: smoke on meshes, and the fires that light it.
         internal static void Look(Renderer r, List<Material> all)
         {
@@ -73,7 +74,7 @@ namespace Photic
         internal static void Tick(bool on, WaterFog fog)
         {
             if (WaitScreen.IsWaiting) _loaded = true; else if (_loaded) { _loaded = false; _nextAll = 0; _others.Clear(); _met.Clear(); } // a world has been loaded, with new materials
-            if (!on || !Settings.EffectsOn.On) { PutBack(); return; } if (_plain == null) { _plain = Plugin.Shader<Shader>("Effects.shader"); _flat = Plugin.Shader<Shader>("Flat.shader"); _smoke = Plugin.Shader<Shader>("Smoke.shader"); } float now = Time.unscaledTime; bool begin = !_on || _lent; _on = true; _lent = false;
+            if (!on || !Settings.EffectsOn.On) { PutBack(); return; } if (_plain == null) { BeforeGlass.Begin(); _plain = Plugin.Shader<Shader>("Effects.shader"); _flat = Plugin.Shader<Shader>("Flat.shader"); _smoke = Plugin.Shader<Shader>("Smoke.shader"); } float now = Time.unscaledTime; bool begin = !_on || _lent; _on = true; _lent = false;
             Share(fog, now); // before the first material gets the shader: an empty slot crashes the driver
             begin |= Flat.Tick(true);
             if (now >= _nextAll) { _nextAll = float.MaxValue; foreach (var m in Resources.FindObjectsOfTypeAll<Material>()) Find(m); begin = true; }
@@ -83,7 +84,7 @@ namespace Photic
                 foreach (var r in Particles.All)
                 {
                     if (r == null || !_met.Add(r.GetInstanceID())) continue; var s = Find(r.sharedMaterial); if (s == null) { _met.Remove(r.GetInstanceID()); continue; } Dress(s); if (_seen.Count < 300) _seen.Add($"{r.transform.root.name}/{r.name} [{s.On.name}]");
-                    if (s.Known) continue; s.Known = true; var sheet = r.GetComponent<ParticleSystem>().textureSheetAnimation; bool cut = sheet.enabled; s.On.SetVector(Tiles, new Vector4(cut ? sheet.numTilesX : 1, cut ? sheet.numTilesY : 1, s.Puffy && r.renderMode != ParticleSystemRenderMode.Mesh && !(r.renderMode == ParticleSystemRenderMode.Stretch && Mathf.Abs(r.lengthScale) >= 3) ? 1 : 0, s.On.name.StartsWith(Thin, StringComparison.Ordinal) ? 5 : 1));
+                    if (s.Known) continue; s.Known = true; var sheet = r.GetComponent<ParticleSystem>().textureSheetAnimation; bool cut = sheet.enabled; s.On.SetVector(Tiles, new Vector4(cut ? sheet.numTilesX : 1, cut ? sheet.numTilesY : 1, s.Puffy && r.renderMode != ParticleSystemRenderMode.Mesh ? 1 : 0, s.On.name.StartsWith(Thin, StringComparison.Ordinal) ? 5 : 1));
                 }
             }
             if (begin) foreach (var s in _skins.Values) Dress(s);
@@ -91,7 +92,7 @@ namespace Photic
         }
         private static void Share(WaterFog fog, float now)
         {
-            var aim = fog.Aim_; var grid = fog.Writes; var lamps = Illumination.Main.Lamps; SmokeShade.Tick(Watch.Camera != null ? Watch.Camera.transform.position : Vector3.zero, -(Vector3)lamps.SunDir, _fires); Shader.SetGlobalTexture("_FxSumLight", grid[0]); Shader.SetGlobalTexture("_FxSumThrough", grid[1]); Shader.SetGlobalTexture("_FxLight", grid[4]);
+            var aim = fog.Aim_; var grid = fog.Writes; var lamps = Illumination.Main.Lamps; Shader.SetGlobalTexture("_FxSumLight", grid[0]); Shader.SetGlobalTexture("_FxSumThrough", grid[1]); Shader.SetGlobalTexture("_FxLight", grid[4]);
             Shader.SetGlobalVector("_FxDepth", aim.Depth); Shader.SetGlobalVector("_FxMove", aim.Move); Shader.SetGlobalVector("_FxLastX", aim.LastX); Shader.SetGlobalVector("_FxLastY", aim.LastY); Shader.SetGlobalVector("_FxLastZ", aim.LastZ); Shader.SetGlobalVector("_FxOn", new Vector4(1, Settings.EffectsBright));
             Shader.SetGlobalVector("_FxSunDir", lamps.SunDir); Shader.SetGlobalVector("_FxSunWet", lamps.SunWet); Shader.SetGlobalVector("_FxSunColor", lamps.SunColor); Shader.SetGlobalVector("_FxSunFade", lamps.SunFade); Shader.SetGlobalVector("_FxCast", new Vector4(lamps.Water.w, lamps.CastDepth));
             Shader.SetGlobalVector("_FxSky", Heavens.Working ? Heavens.Average : RenderSettings.ambientSkyColor.linear * RenderSettings.ambientIntensity);

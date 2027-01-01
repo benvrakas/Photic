@@ -36,7 +36,7 @@ namespace Photic
         private readonly List<float[]> _kinds = new List<float[]>(); private readonly List<string> _names = new List<string>();
         private readonly List<AtmosphereVolume> _shapes = new List<AtmosphereVolume>();
         private Level _busy; private int _at, _todos; private readonly int[] _todo = new int[All]; private readonly byte[] _nothing = Nothing(); private readonly bool[] _near = new bool[All]; private readonly byte[] _columns = new byte[Cells * Cells * Layers]; private readonly int[] _layer = new int[Cells]; private const int Layers = 8; private Task<float[]> _blend;
-        private float _transmission = -1, _regions = -1; private bool _rooms;
+        private float _transmission = -1, _regions = -1;
 
         public void Update(Vector3 eye)
         {
@@ -50,9 +50,8 @@ namespace Photic
                 // Only how thick each kind is has changed, not which kind is where: looking up all cells again took seconds, and until then the water was that of the look before.
                 _regions = regions; for (int n = 0; n < _kinds.Count; n++) { var k = (float[])_kinds[n].Clone(); float thick = Rooms.Level(_names[n], k[1] / k[11]), by = thick / k[11]; for (int i = 0; i < 11; i++) if (i != 3 && i != 7) k[i] *= by; k[11] = thick; _kinds[n] = k; }
                 foreach (var l in Grids) l.Again = l.Known;
-                // TRIAL(T-140): the slider first, then the look at the cells that is going on: beside a wreck that took so long that nothing changed for more than four seconds.
+                // The slider first, then the look at the cells that is going on, which starts again: beside a wreck that takes seconds.
                 if (_blend == null && _busy != null && _busy.Known) { _busy.NextCorner = _busy.Corner; _busy.All_ = float.MinValue; _busy = null; }
-                if (_rooms != Settings.RoomsOn.On) { _rooms = Settings.RoomsOn.On; foreach (var l in Grids) l.All_ = float.MinValue; } // which kind is where changes too, in the wrapping of the gun (NameAt)
             }
 
             if (_blend != null)
@@ -150,25 +149,13 @@ namespace Photic
         internal string NameHere(Vector3 p) => NameAt(p, LargeWorld.main, out _);
         private string NameAt(Vector3 p, LargeWorld world, out bool shaped)
         {
-            shaped = true; bool wrapped = false;
+            shaped = true;
             for (int i = _shapes.Count - 1; i >= 0; i--)
             {
                 var v = _shapes[i];
-                if (v == null || v.GetCollider() == null || !v.GetCollider().bounds.Contains(p) || !v.Contains(p)) continue; if (Settings.RoomsOn.On && string.Equals(v.overrideBiome, Rooms.Wrap, StringComparison.OrdinalIgnoreCase)) { wrapped = true; continue; } return wrapped && !Rooms.Dry(v.overrideBiome) ? DryBeside(p) ?? v.overrideBiome : v.overrideBiome;
+                if (v != null && v.GetCollider() != null && v.GetCollider().bounds.Contains(p) && v.Contains(p)) return v.overrideBiome;
             }
-            if (wrapped && DryBeside(p) is string dry) return dry;
             shaped = false; return world != null ? world.GetBiome(p) ?? "" : "";
-        }
-        // In the wrapping around the gun: the dry room next to this point, in its walls and in the gaps between two rooms. Further away there is the water of the place. Not below a room, where the moonpool's water is.
-        private string DryBeside(Vector3 p)
-        {
-            string best = null; float least = Rooms.WrapDry * Rooms.WrapDry;
-            foreach (var v in _shapes)
-            {
-                if (v == null || v.GetCollider() == null || !Rooms.Dry(v.overrideBiome)) continue; var c = v.GetCollider(); if (p.y < c.bounds.min.y - 2 || c.bounds.SqrDistance(p) >= least) continue;
-                float d = (c.ClosestPoint(p) - p).sqrMagnitude; if (d < least) { least = d; best = v.overrideBiome; }
-            }
-            return best;
         }
         private byte Number(string biome, WaterBiomeManager biomes)
         {

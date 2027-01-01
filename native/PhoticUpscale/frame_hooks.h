@@ -56,6 +56,12 @@ namespace hooks
     struct MemoryUse { uint32_t blocks, placed, passed, live; uint64_t bytes; }; // blocks there are, buffers put into them so far, small plain buffers that found no room, buffers in them now and what they take up
     MemoryUse GetMemoryUse();
 
+    // Keeps every table of samplers off the card's last sampler, which reads as nothing. Told: tables made since then, and how many were taken anew.
+    bool GuardSamplers(ID3D12Device* device, uint32_t* made, uint32_t* swapped);
+
+    // Keeps Unity from taking memory away from its textures while the card is over its budget: it crashes doing so. Told: how often it asked while over the budget.
+    bool GuardBudget(ID3D12Device* device, uint32_t* over);
+
     struct Counts { uint32_t markers, swapChains, swapChainsReplaced, listsWithoutState; };
     Counts GetCounts();
     void RemoveAll();   // only safe when no other thread is recording

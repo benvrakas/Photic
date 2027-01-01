@@ -7,9 +7,14 @@ D Place(D o, uint v, float3 p, float size, float3 along, float cover, bool soft)
     static const float2 corner[6] = { float2(-1, -1), float2(1, -1), float2(1, 1), float2(-1, -1), float2(1, 1), float2(-1, 1) };
     float4 a = mul(UNITY_MATRIX_VP, float4(p, 1)); if (a.w < max(_Weather.w, 0.15) || cover <= 0) return o; float2 c = corner[v], pixels = _ScreenParams.xy;
     float perMetre = abs(UNITY_MATRIX_P._m11) * pixels.y * 0.5 / a.w, wide = max(size * perMetre * 0.5, 0.75), share = min(1, size * perMetre * 0.5 / wide); // never thinner than a pixel and a half, but fainter instead
-    float2 way = float2(0, 1); float reach = wide;
-    if (any(along != 0)) { float4 b = mul(UNITY_MATRIX_VP, float4(p + along, 1)); if (b.w < 0.1) return o; float2 d = (b.xy / b.w - a.xy / a.w) * pixels * 0.5; float l = length(d); if (l > 0.01) way = d / l; reach = max(wide, l * 0.5); }
-    float2 off = (float2(way.y, -way.x) * c.x * wide + way * c.y * reach) / pixels * 2; o.at = float4(a.xy + off * a.w, a.zw); o.uv = c; o.depth = a.w; o.soft = soft;
+    float2 way = float2(0, 1); float more = wide;
+    if (any(along != 0))
+    {
+        // Each end where it really is: stretched from the middle of the streak, one beside or below the eye reached across the whole picture, also into a cabin.
+        float4 from = mul(UNITY_MATRIX_VP, float4(p - along * 0.5, 1)), to = mul(UNITY_MATRIX_VP, float4(p + along * 0.5, 1)); if (min(from.w, to.w) < max(_Weather.w, 0.15)) return o;
+        float2 d = (to.xy / to.w - from.xy / from.w) * pixels * 0.5; float l = length(d); if (l > 0.01) way = d / l; more = max(wide - l * 0.5, 0); a = c.y > 0 ? to : from; // at least as long as wide
+    }
+    float2 off = (float2(way.y, -way.x) * c.x * wide + way * c.y * more) / pixels * 2; o.at = float4(a.xy + off * a.w, a.zw); o.uv = c; o.depth = a.w; o.soft = soft;
     float3 eye = normalize(p - _WorldSpaceCameraPos); float against = pow(saturate(dot(eye, -_UweFogWsLightDirection)), 6); // drops shine when the sun is behind them
     o.light = float4(_SkyMap.SampleLevel(linearClampSampler, 0.5, 5).rgb * 0.8 + _UweFogLightColor.rgb * (0.18 + 0.9 * against) + _Strike.rgb * (0.06 + 0.7 * pow(saturate(dot(eye, _StrikeFrom.xyz)), 6)), cover * share); return o;
 }

@@ -4,6 +4,7 @@
 #include <condition_variable>
 #include <thread>
 #include <cstring>
+#include <intrin.h>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -256,6 +257,43 @@ namespace hooks
         LARGE_INTEGER f; QueryPerformanceFrequency(&f);
         for (int k = 0; k < ClockKinds; k++) all[k] = { g_spent[k].exchange(0) * 1000.0 / f.QuadPart, g_most[k].exchange(0) * 1000.0 / f.QuadPart, g_calls[k].exchange(0), 0 };
     }
+
+    // ---- No table of samplers may reach the card's last one ----
+    // A card of NVIDIA addresses 4096 samplers, and through number 4095 every texture reads as nothing (tools/last-sampler.cpp shows it without the game): now and then one draw came out black, the sky, the sea, the haze or the whole screen.
+    // The driver puts tables at 2040 and up. A full one of 2048, as Unity makes them, ends on 4095 when a table of 1 to 8 samplers was made just before, by DLSS for example. Then another one is taken; the first is held until then, so that its place isn't given again.
+    static std::atomic<uint32_t> g_samplerTables, g_samplerBad;
+    static HRESULT (STDMETHODCALLTYPE* s_Table)(ID3D12Device*, const D3D12_DESCRIPTOR_HEAP_DESC*, REFIID, void**);
+    static HRESULT STDMETHODCALLTYPE g_Table(ID3D12Device* d, const D3D12_DESCRIPTOR_HEAP_DESC* a, REFIID i, void** o)
+    {
+        HRESULT hr = s_Table(d, a, i, o); if (FAILED(hr) || !a || !o || !*o || a->Type != D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER || !(a->Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) || !a->NumDescriptors) return hr;
+        g_samplerTables++; const UINT step = d->GetDescriptorHandleIncrementSize(a->Type); if (!step) return hr; std::vector<ComPtr<IUnknown>> held;
+        auto last = [&](void* t) { ComPtr<ID3D12DescriptorHeap> h; return SUCCEEDED(((IUnknown*)t)->QueryInterface(IID_PPV_ARGS(&h))) && ((h->GetGPUDescriptorHandleForHeapStart().ptr / step + a->NumDescriptors - 1) & 4095) == 4095; };
+        if (last(*o)) g_samplerBad++;
+        for (int k = 0; k < 4 && last(*o); k++)
+        {
+            void* other = nullptr; if (FAILED(s_Table(d, a, i, &other)) || !other) break; ComPtr<IUnknown> old; old.Attach((IUnknown*)*o); held.push_back(old); *o = other;
+        }
+        return hr;
+    }
+    // TRIAL(T-168): when the game uses more of the card's memory than Windows allows it, Unity 2019 takes the finest sizes of its tiled textures away (TiledTextureManager::CheckMemoryBudgetAndUpdateTiledResources,
+    // at the end of every picture). Its list still holds textures that loading has just thrown away, and it crashes on the first of them. So Unity, and only Unity, hears that it is just within its budget, and Windows
+    // moves out of the card what is not in use, as in every game without such a list. Nothing else in Unity goes by this number.
+    static std::atomic<uint32_t> g_overBudget; using BudgetFn = HRESULT (STDMETHODCALLTYPE*)(IDXGIAdapter3*, UINT, DXGI_MEMORY_SEGMENT_GROUP, DXGI_QUERY_VIDEO_MEMORY_INFO*); static BudgetFn g_Budget;
+    static HRESULT STDMETHODCALLTYPE b_Budget(IDXGIAdapter3* a, UINT node, DXGI_MEMORY_SEGMENT_GROUP group, DXGI_QUERY_VIDEO_MEMORY_INFO* info)
+    {
+        HRESULT hr = g_Budget(a, node, group, info); if (FAILED(hr) || !info || group != DXGI_MEMORY_SEGMENT_GROUP_LOCAL || info->CurrentUsage <= info->Budget) return hr;
+        static const HMODULE unity = GetModuleHandleW(L"UnityPlayer.dll"); HMODULE who = nullptr;
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)_ReturnAddress(), &who) && who == unity) { info->Budget = info->CurrentUsage; g_overBudget++; }
+        return hr;
+    }
+    bool GuardBudget(ID3D12Device* device, uint32_t* over)
+    {
+        std::lock_guard<std::mutex> lock(g_lock); *over = g_overBudget; if (g_Budget) return true;
+        ComPtr<IDXGIFactory4> factory; ComPtr<IDXGIAdapter3> card; if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || FAILED(factory->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(&card)))) return false;
+        return Hook((void*)card.Get(), 14, &b_Budget, g_Budget);
+    }
+
+    bool GuardSamplers(ID3D12Device* device, uint32_t* made, uint32_t* swapped) { std::lock_guard<std::mutex> lock(g_lock); *made = g_samplerTables; *swapped = g_samplerBad; return s_Table || Hook((void*)device, 14, &g_Table, s_Table); }
 
     // ---- Buffers in large pieces of memory ----
     static const uint64_t kUnit = 65536; static const uint32_t kUnits = 1024; // a block has 64 MB; the card wants every buffer to start at a multiple of 64 KB

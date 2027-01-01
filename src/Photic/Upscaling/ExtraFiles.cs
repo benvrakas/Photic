@@ -12,21 +12,24 @@ namespace Photic
     /// Photic never downloads anything itself: Nexus Mods doesn't allow it, and the player should see where a file comes from.
     public static class ExtraFiles
     {
-        public class Extra { public string Name, Page; public float Megabytes; public bool Nvidia, Ours; }
+        public class Extra { public string Name, Page, Sub; public float Megabytes; public bool Nvidia, Ours; public string Path => Sub == null ? Name : Sub + "/" + Name; }
         private const string NvidiaPage = "https://github.com/NVIDIA/DLSS/blob/main/lib/Windows_x86_64/rel/", AmdPage = "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/main/Kits/FidelityFX/signedbin/";
         private static Extra Nv(string name, float size) => new Extra { Name = name, Megabytes = size, Nvidia = true, Page = NvidiaPage + name };
         private static Extra Amd(string name, float size) => new Extra { Name = name, Megabytes = size, Page = AmdPage + name };
         private static readonly Extra Dlss = Nv("nvngx_dlss.dll", 56), Rebuild = Nv("nvngx_dlssd.dll", 46), Frames = Nv("nvngx_dlssg.dll", 7), Fsr = Amd("amd_fidelityfx_upscaler_dx12.dll", 55), Loader = Amd("amd_fidelityfx_loader_dx12.dll", 0.04f), Drawn = new Extra { Name = Flat.FileName, Megabytes = 18, Ours = true, Page = "https://www.nexusmods.com/subnautica/mods/4724?tab=files" };
 
+        // The older network for ray reconstruction. NVIDIA's part finds files by name and both have the same one, so this lies in a folder of its own.
+        private static readonly Extra Light = new Extra { Name = "nvngx_dlssd.dll", Sub = "DLSS 310.2", Megabytes = 70, Nvidia = true, Page = "https://github.com/NVIDIA/DLSS/blob/v310.2.1/lib/Windows_x86_64/rel/nvngx_dlssd.dll" };
         /// What can be ticked. DLSS frame generation needs the file of DLSS upscaling too.
-        public class Choice { public string Name, For; public Extra[] Files; public Func<bool> Fits; public bool Here => Files.All(f => Has(f.Name)); public Func<string> Wrong = () => null; }
+        public class Choice { public string Name, For; public Extra[] Files; public Func<bool> Fits; public bool Here => Files.All(f => Has(f.Path)); public Func<string> Wrong = () => null; }
         public static readonly Choice[] All =
         {
             new Choice { Name = "2D effects: splashes, smoke, fire, blood", For = "Every card. Drawn anew in place of the game's small pictures", Files = new[] { Drawn }, Fits = () => true, Wrong = () => EffectsWrong },
             new Choice { Name = "DLSS upscaling", For = "GeForce RTX cards. Looks best", Files = new[] { Dlss }, Fits = () => RtxCard },
-            new Choice { Name = "DLSS ray reconstruction", For = "GeForce RTX cards. Finer traced light, but heavy on RTX 20 and 30", Files = new[] { Dlss, Rebuild }, Fits = () => Rtx >= 40 },
+            new Choice { Name = "DLSS ray reconstruction, network Detailed", For = "GeForce RTX cards. Finer traced light, but heavy on RTX 20 and 30", Files = new[] { Dlss, Rebuild }, Fits = () => Rtx >= 40 },
+            new Choice { Name = "DLSS ray reconstruction, network Light", For = "GeForce RTX cards. An older network that takes half the time", Files = new[] { Dlss, Light }, Fits = () => Slow, Wrong = () => LightWrong },
             new Choice { Name = "DLSS frame generation, 2x", For = "GeForce RTX 40 and 50. Not tested yet", Files = new[] { Dlss, Frames }, Fits = () => Rtx >= 40 },
-            new Choice { Name = "DLSS multi frame generation", For = "GeForce RTX 50. Photic makes 2x with it so far; 3x and 4x will come", Files = new[] { Dlss, Frames }, Fits = () => Rtx >= 50 },
+            new Choice { Name = "DLSS multi frame generation", For = "GeForce RTX 50. 3x and 4x, not tested yet", Files = new[] { Dlss, Frames }, Fits = () => Rtx >= 50 },
             new Choice { Name = "FSR 4 upscaling", For = "Radeon RX 6000 and newer. Not tested yet", Files = new[] { Fsr, Loader }, Fits = () => Radeon >= 6 },
         };
         public static string Folder => Path.GetDirectoryName(typeof(ExtraFiles).Assembly.Location);
@@ -36,6 +39,8 @@ namespace Photic
         public static bool RtxCard => Card.IndexOf("RTX", StringComparison.OrdinalIgnoreCase) >= 0;
         private static int Series(string pattern) { var m = Regex.Match(Card, pattern, RegexOptions.IgnoreCase); return m.Success ? int.Parse(m.Groups[1].Value) : 0; }
         private static int Rtx => Series(@"GeForce RTX\s*(\d\d)\d\d\b"); // 20 to 50
+        /// A card with 3x and 4x frame generation, by its name.
+        internal static bool Multi => Rtx >= 50;
         private static int Radeon => Series(@"RX\s*(\d)\d{3}\b");        // 5 = RX 5000
 
         private static readonly Dictionary<string, bool> _here = new Dictionary<string, bool>(); private static float _at = -10;
@@ -69,6 +74,24 @@ namespace Photic
         /// What the switch in the menu says, or null.
         public static string EffectsNote => Effects == Pictures.Ready ? null : (EffectsWrong ?? "The picture file is missing (\"Photic 2D Effects\", 18 MB)") + ". See the page Extra Files. Until then most effects keep the game's own pictures.";
         public static bool HasDlss => Has(Dlss.Name);
+        // ---- Ray reconstruction: two networks, see Dlss.Light ----
+        /// Cards on which NVIDIA's newer kind of network is slow.
+        public static bool Slow => Rtx == 20 || Rtx == 30;
+        public static bool HasDetailed => Has(Rebuild.Name);
+        public static bool HasLight => Has(Light.Path) && LightWrong == null;
+        private static string _lightWrong; private static bool _lightRead;
+        /// NVIDIA took the older network out of later files, which still accept the wish for it and use the newer one instead.
+        public static string LightWrong
+        {
+            get
+            {
+                if (!Has(Light.Path)) { _lightRead = false; return null; } if (_lightRead) return _lightWrong; _lightRead = true;
+                try { var v = FileVersionInfo.GetVersionInfo(Path.Combine(Folder, Light.Path)); _lightWrong = v.FileMajorPart > 310 || v.FileMajorPart == 310 && v.FileMinorPart > 2 ? $"This file is version {v.FileMajorPart}.{v.FileMinorPart}, which no longer has the network. It has to be 310.2.1" : null; } catch (Exception e) { _lightWrong = e.Message; }
+                return _lightWrong;
+            }
+        }
+        /// What the player's choice comes to with the files that are there.
+        public static bool WantsLight => HasLight && (!HasDetailed || Settings.RebuildNetwork.Int == 2 || Settings.RebuildNetwork.Int == 0 && Slow);
         /// AMD's own files. Without them the built-in FSR 3 is used.
         public static bool HasSignedFsr => Has(Fsr.Name) && Has(Loader.Name);
         /// What the menu says to a player whose card could do better than the built-in FSR, or null.
@@ -76,11 +99,11 @@ namespace Photic
 
         // ---- Ticks: at first what suits the card. Ray reconstruction and what is there already are left to the player. ----
         private static readonly Dictionary<Choice, bool> _ticks = new Dictionary<Choice, bool>();
-        public static bool Ticked(Choice c) => _ticks.TryGetValue(c, out bool on) ? on : c.Fits() && !c.Here && !c.Files.Contains(Rebuild);
+        public static bool Ticked(Choice c) => _ticks.TryGetValue(c, out bool on) ? on : c.Fits() && !c.Here && !c.Files.Contains(Rebuild) && !c.Files.Contains(Light);
         public static void Tick(Choice c, bool on) => _ticks[c] = on;
         public static void Untick() => _ticks.Clear();
         /// The files of all ticked choices that are not there yet.
-        public static List<Extra> Wanted => All.Where(Ticked).SelectMany(c => c.Files).Distinct().Where(f => !Has(f.Name)).ToList();
+        public static List<Extra> Wanted => All.Where(Ticked).SelectMany(c => c.Files).Distinct().Where(f => !Has(f.Path)).ToList();
 
         // ---- The way through the pages ----
         private static List<Extra> _way = new List<Extra>(); private static int _step;
@@ -95,16 +118,18 @@ namespace Photic
         public static void Skip() { Skipped = true; _step++; Next(); }
         public static void Stop() { _way.Clear(); _step = 0; }
         /// Every frame: as soon as a file has arrived, the page of the next one opens.
-        internal static void Follow() { if (Now != null && Has(Now.Name)) Next(); }
+        internal static void Follow() { if (Now != null && Has(Now.Path)) Next(); }
         private static void Next()
         {
-            while (Now != null && Has(Now.Name)) _step++;
+            while (Now != null && Has(Now.Path)) _step++;
             if (Now != null) OpenPage(); else if (Settings.Upscaling.On || Settings.FrameGeneration.On) Upscaler.Follow(); // what has arrived is used at once, if it can start now
         }
 
         /// The test puts its own in place of the browser.
         public static Action<string> Browser = Application.OpenURL;
         public static void OpenPage() => Browser(Now.Page);
-        public static void OpenFolder() { try { Process.Start("explorer.exe", "\"" + Folder + "\""); } catch (Exception e) { Plugin.Log.LogWarning("could not open the folder: " + e.Message); } }
+        /// Where the file belongs whose page is open.
+        public static string Target => Now?.Sub == null ? Folder : Path.Combine(Folder, Now.Sub);
+        public static void OpenFolder() { try { Directory.CreateDirectory(Target); Process.Start("explorer.exe", "\"" + Target + "\""); } catch (Exception e) { Plugin.Log.LogWarning("could not open the folder: " + e.Message); } }
     }
 }

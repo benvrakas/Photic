@@ -274,7 +274,7 @@ namespace Photic
             // Each map moves in steps of its own points, or the net would shimmer while the player swims.
             Vector4 Middle(float metre) => new Vector4(Mathf.Round((at.x + below.x * (deep / below.y)) / metre) * metre, Mathf.Round((at.z + below.z * (deep / below.y)) / metre) * metre, metre, 0);
             var near = Middle(64f / 512); _netAt = new Vector4(near.x, near.y, net * 1.2f, rays * 1.6f); var far = Middle(64f / 512 * Settings.CausticsRange); bool net20 = deep < 120 * Mathf.Max(1, Settings.CausticsDepth); if (!net20) _netAt.x = _netAt.y = 1e6f; /* gone down there */ else if (Settings.CausticsRange > 1.01f) _netFar = new Vector4(far.x, far.y, far.z * 512, _netFar.w);
-            c.SetComputeVectorParam(_net, "_SunWay", way.normalized); c.SetComputeVectorParam(_net, "_SunMean", Settings.SunBends.On ? below : RayLamps.Flat(way, Settings.Dense)); c.SetComputeFloatParam(_net, "_PhoticDense", Settings.Dense); c.SetComputeVectorParam(_net, "_SeaSizes", Sizes); c.SetComputeTextureParam(_net, 1, "_SeaSlope", _slope); c.SetComputeTextureParam(_net, 1, "_Wake", Wakes.Working ? Wakes.Water : (Texture)Texture2D.blackTexture); c.SetComputeVectorParam(_net, "_WakeAt", Wakes.Place); c.SetComputeVectorParam(_net, "_FrothAt", Wakes.Drift);
+            c.SetComputeVectorParam(_net, "_SunWay", way.normalized); c.SetComputeVectorParam(_net, "_SunMean", Settings.SunBends.On ? below : RayLamps.Flat(way, Settings.Dense)); c.SetComputeVectorParam(_net, "_SeaSizes", Sizes); c.SetComputeTextureParam(_net, 1, "_SeaSlope", _slope); c.SetComputeTextureParam(_net, 1, "_Wake", Wakes.Working ? Wakes.Water : (Texture)Texture2D.blackTexture); c.SetComputeVectorParam(_net, "_WakeAt", Wakes.Place); c.SetComputeVectorParam(_net, "_FrothAt", Wakes.Drift);
             Wakes.Lend(c, _net, 1); c.SetComputeFloatParam(_net, "_WakeNet", WakeNet); c.SetComputeVectorParam(_net, "_FoamSet", FoamSet); c.SetComputeVectorParam(_net, "_SeaMore", new Vector4(level, Here, Settings.Streaks, Weather.Foam));
             c.SetComputeTextureParam(_net, 0, "_Landed", _landed); c.SetComputeTextureParam(_net, 1, "_Landed", _landed); c.SetComputeTextureParam(_net, 2, "_LandedIn", _landed); c.SetComputeTextureParam(_net, 2, "_Ripples", _ripples);
             void Map(Vector4 middle, int first) { c.SetComputeVectorParam(_net, "_Middle", middle); c.SetComputeIntParam(_net, "_First", first); c.DispatchCompute(_net, 0, 64, 64, 4); c.DispatchCompute(_net, 1, 80, 80, 1); c.DispatchCompute(_net, 2, 64, 64, 4); }
@@ -290,7 +290,7 @@ namespace Photic
         {
             if (camera != Watch.Camera) return; if (_edge == null) _edge = new CommandBuffer { name = "Photic sea, edge on the lens" };
             if (_edgeCamera != camera) { if (_edgeCamera != null) _edgeCamera.RemoveCommandBuffer(CameraEvent.BeforeImageEffects, _edge); camera.AddCommandBuffer(CameraEvent.BeforeImageEffects, _edge); _edgeCamera = camera; }
-            _edge.Clear(); if (!Working) return; Shader.SetGlobalFloat("_SeaInset", Inset >= 0 ? Inset : Player.main != null && Player.main.IsInsideWalkable() && !Player.main.IsUnderwaterForSwimming() ? 0.3f : 0); float n = camera.nearClipPlane, away = camera.transform.position.y - _level - Here;
+            _edge.Clear(); if (!Working) return; Cabin(); Shader.SetGlobalFloat("_SeaInset", Inset >= 0 ? Inset : Player.main != null && Player.main.IsInsideWalkable() && !Player.main.IsUnderwaterForSwimming() ? 0.3f : 0); float n = camera.nearClipPlane, away = camera.transform.position.y - _level - Here;
             // Drops in the air, also behind the windows of a base. What is under a roof or in a vehicle stays dry (Roofs.cs).
             var p = Player.main; int spray = Weather.Foam > 0 ? (int)(9000 * Mathf.Min(1, Weather.Spray)) : 0, rain = (int)(45000 * Weather.Rain); if (spray + rain > 0 && away < 60) Roofs.Tick(camera.transform.position, _level);
             _ours.SetVector("_Weather", new Vector4(Weather.Rain, Time.time % 3600, Weather.Spray, 0.2f));
@@ -395,6 +395,16 @@ namespace Photic
             ___sceneCaptureCamera = cam; __result = true; return false;
         }
 
+        /// The map of hulls is drawn from above with half a metre between its points, so in a cabin the sea came through the corners. In the vehicle one sits in, the shape of its hull is asked directly. TRIAL(T-178): false = by the map alone, for tests.
+        public static bool OwnCabin = true; private static Component _cabinOf; private static WaterClipProxy _cabin;
+        private static readonly AccessTools.FieldRef<WaterClipProxy, Texture3D> CabinField = AccessTools.FieldRefAccess<WaterClipProxy, Texture3D>("distanceFieldTexture"); private static readonly AccessTools.FieldRef<WaterClipProxy, Vector3> CabinLow = AccessTools.FieldRefAccess<WaterClipProxy, Vector3>("distanceFieldMin"), CabinSize = AccessTools.FieldRefAccess<WaterClipProxy, Vector3>("distanceFieldSize");
+        public static string CabinState => _cabin == null ? "no cabin" : CabinField(_cabin) == null ? $"cabin: a {_cabin.shape}" : $"cabin: {CabinField(_cabin).width} x {CabinField(_cabin).height} x {CabinField(_cabin).depth} points over {CabinSize(_cabin).ToString("0.00")} m";
+        private static void Cabin()
+        {
+            var p = Player.main; Component of = p == null ? null : p.GetVehicle() != null ? (Component)p.GetVehicle() : p.currentEscapePod != null ? p.currentEscapePod : p.currentSub != null && p.currentSub.isCyclops ? p.currentSub : null;
+            if (of != _cabinOf) { _cabinOf = of; _cabin = of != null ? of.GetComponentInChildren<WaterClipProxy>(true) : null; } var field = _cabin != null && OwnCabin ? CabinField(_cabin) : null; if (field == null) { Shader.SetGlobalVector("_SeaCabinLow", Vector4.zero); return; }
+            Vector3 low = CabinLow(_cabin), size = CabinSize(_cabin); Shader.SetGlobalTexture("_SeaCabinField", field); Shader.SetGlobalMatrix("_SeaCabin", _cabin.transform.worldToLocalMatrix); Shader.SetGlobalVector("_SeaCabinLow", new Vector4(low.x, low.y, low.z, 1)); Shader.SetGlobalVector("_SeaCabinPer", new Vector3(1 / size.x, 1 / size.y, 1 / size.z));
+        }
         private static Shader _clip, _theirClip;
         private static void Clip(WaterClipProxy __instance)
         {

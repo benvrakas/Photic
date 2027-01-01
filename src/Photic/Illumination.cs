@@ -17,7 +17,7 @@ namespace Photic
         public static bool VoxelsBefore; private const float Indoors = 0.15f; // TRIAL(T-131): the game's even light instead of what the rays through the voxels find of water and sky
         private void Adjust()
         {
-            bool off = _show == View.Off; Replaced.Set(!off); GlowLevels.Set(!off && Settings.GlowOn.On);
+            bool off = _show == View.Off; Replaced.Set(!off); GlowLevels.Set(!off && Settings.GlowOn.On); BaseLamps.Show(!off);
             bool old = _voxels && VoxelsBefore; Ambient.Set(off ? 1 : old ? Indoors : 0, off ? 1 : old ? Settings.OpenWater : 0, off || _voxels ? 1 : 0);
         }
         public float GlowBoost = 25f;      // how strongly glowing textures light things. The game's own values only had to look right on screen.
@@ -67,12 +67,15 @@ namespace Photic
         private int _recorded, _drawnIn = -1;          // which of the two surfaces is the newest, and the frame it belongs to
         private int _framesSeen;                       // surfaces recorded in a row, up to 2
         private View3D _last;                          // the camera of the newest surfaces
+        private Vector2Int _pick; private Vector2 _moved, _shake; // TRIAL(T-174) which pixel of its square a point stood for in the newest surfaces, the same in shares of the picture, and by how many pixels the picture was shifted for DLSS
         private View3D _still;                         // where the reference started
 
         private struct View3D
         {
             public Vector4 Eye, Corner, Right, Down;   // from picture to world
             public Vector4 X, Y, Z;                    // from world to picture
+            // For a picture whose points each stand this much (in shares of the picture) beside the first pixel of their square.
+            public View3D Moved(Vector2 by) { var v = this; v.Corner += Right * by.x + Down * by.y; v.X.w -= by.x; v.Y.w -= by.y; return v; }
             // Unity draws this camera upside down in memory, so the first row is the bottom of the picture.
             public View3D(Camera cam)
             {
@@ -132,7 +135,7 @@ namespace Photic
         private void Update()
         {
             if (Plugin.OnOff != null && !SettingsMenu.Typing && Plugin.OnOff.Value.IsDown()) { Settings.Off = !Settings.Off; ErrorMessage.AddMessage(Settings.Off ? "Photic is off" : "Photic is on"); }
-            Ambient.Tick(1.5); Shader.SetGlobalFloat("_PhoticDense", Settings.Dense); Lens.Tick(); RawShine.Tick(); StandIns.Tick(); Afloat.Tick(); KickedUp.Tick();
+            Ambient.Tick(1.5); Shader.SetGlobalFloat("_PhoticAbove", Settings.Pane(Settings.RefractOn.On ? Settings.BendAbove : 1)); Shader.SetGlobalFloat("_PhoticBelow", Settings.Pane(Settings.BendSea)); Shader.SetGlobalFloat("_PhoticMirrored", Settings.MirrorSea); Lens.Tick(); RawShine.Tick(); StandIns.Tick(); Afloat.Tick(); KickedUp.Tick(); Gas.Tick();
             if (!FollowSettings || _settings == Settings.Version) return;
             _settings = Settings.Version; Upscaler.Follow();
             if (Lighting != (Mode)Settings.ModeHere) Lighting = (Mode)Settings.ModeHere; GlowLevels.Set(_show != View.Off && Settings.GlowOn.On);
@@ -155,7 +158,28 @@ namespace Photic
         private void Release()
         {
             foreach (var t in new[] { _surfaces[0], _surfaces[1], Light, Shine, _glow }) if (t != null) { t.Release(); Destroy(t); }
-            FreeGuides(); Surface = Light = Shine = _glow = GlowPicture = null; Sea.Forget(); Glass.Forget();
+            FreeGuides(); foreach (var t in _grainy) if (t != null) { t.Release(); Destroy(t); } if (_cleaned != null) { _cleaned.Release(); Destroy(_cleaned); } Array.Clear(_grainy, 0, 7); _cleaned = null; Surface = Light = Shine = _glow = GlowPicture = null; Sea.Forget(); Glass.Forget();
+        }
+
+        // TRIAL(T-174) What the network gets: the light with its grain, the two guides for colour, normal with roughness, distance of reflected things, depth, movement. All at the size of the traced light.
+        private readonly RenderTexture[] _grainy = new RenderTexture[7]; private readonly RenderTargetIdentifier[] _grainyIds = new RenderTargetIdentifier[7]; private RenderTexture _cleaned; private Dlss.Job _cleaning; private Vector3 _cleanedFrom;
+        private void Clean(CommandBuffer c, Camera cam, in View3D now, int W, int H, int step)
+        {
+            int w = Light.width, h = Light.height; bool fresh = _cleaned == null || (now.Eye - (Vector4)_cleanedFrom).sqrMagnitude > 25 || _cleaned.width != W || _cleaned.height != H; _cleanedFrom = now.Eye;
+            if (_cleaned != null && (_cleaned.width != W || _cleaned.height != H)) { _cleaned.Release(); Destroy(_cleaned); _cleaned = null; }
+            if (_cleaned == null)
+            {
+                var formats = new[] { RenderTextureFormat.ARGBHalf, RenderTextureFormat.ARGB32, RenderTextureFormat.ARGB32, RenderTextureFormat.ARGBHalf, RenderTextureFormat.RHalf, RenderTextureFormat.RFloat, RenderTextureFormat.RGHalf };
+                for (int i = 0; i < 7; i++) if (_grainy[i] == null) { _grainy[i] = new RenderTexture(w, h, 0, formats[i], RenderTextureReadWrite.Linear) { name = "Photic grainy " + i, filterMode = FilterMode.Point }; _grainy[i].Create(); _grainyIds[i] = _grainy[i]; }
+                _cleaned = new RenderTexture(W, H, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear) { name = "Photic cleaned", enableRandomWrite = true, filterMode = FilterMode.Point }; _cleaned.Create(); IntPtr At(int i) => _grainy[i].GetNativeTexturePtr();
+                _cleaning = new Dlss.Job { Color = At(0), Diffuse = At(1), Specular = At(2), Normals = At(3), Hit = At(4), Depth = At(5), Motion = At(6), Output = _cleaned.GetNativeTexturePtr(), On = 1, Rebuild = 1, SmallW = (uint)w, SmallH = (uint)h, FullW = (uint)W, FullH = (uint)H, MotionX = 1, MotionY = 1, PreExposure = 1 };
+            }
+            c.SetGlobalTexture("_PhoticThen", _surfaces[1 - _recorded]); c.SetGlobalVector("_PhoticThenEye", now.Eye - _last.Eye); c.SetGlobalVector("_PhoticThenX", _last.X); c.SetGlobalVector("_PhoticThenY", _last.Y); c.SetGlobalVector("_PhoticThenZ", _last.Z);
+            c.SetRenderTarget(_grainyIds, _grainyIds[0]); c.DrawProcedural(Matrix4x4.identity, _material, 6, MeshTopology.Triangles, 3);
+            // Where in its square a point really lies: the pixel that was picked and the picture's own shift.
+            _cleaning.JitterX = W > w ? 0.5f - (_pick.x + 0.5f + _shake.x) / step : 0; _cleaning.JitterY = H > h ? 0.5f - (_pick.y + 0.5f + _shake.y) / step : 0;
+            _cleaning.Reset = fresh ? 1u : 0; _cleaning.Preset = Dlss.Preset; _cleaning.DeltaMs = Time.unscaledDeltaTime * 1000; _cleaning.ToView = cam.worldToCameraMatrix; _cleaning.ToClip = GL.GetGPUProjectionMatrix(W > w ? cam.nonJitteredProjectionMatrix : cam.projectionMatrix, true);
+            Dlss.Draw(c, ref _cleaning, _grainy[0], _grainy[5], _grainy[6], _cleaned, new Texture[] { _grainy[1], _grainy[2], _grainy[3], _grainy[4] }, true); c.SetGlobalTexture("_PhoticCleaned", _cleaned);
         }
 
         // Runs just before the player's camera draws. Lines up the commands that record this frame's surfaces and add the light that was
@@ -174,7 +198,7 @@ namespace Photic
 
             int w = cam.pixelWidth, h = cam.pixelHeight;
             // Ray reconstruction wants a ray for every pixel, and its grain untouched. Otherwise one ray stands for four pixels unless the player asks for more.
-            bool raw = Upscaler.Rebuilds && Show == View.On && !_reference && !Check; int step = raw || FullSize ? 1 : _third && h >= ThirdFrom && !_reference && !Check ? 3 : 2; _commands.SetGlobalFloat("_PhoticStep", step); _commands.SetGlobalVector("_PhoticSize", new Vector4(w / step, h / step, w, h)); _commands.SetGlobalFloat("_PhoticMatte", Settings.Matte); _commands.SetGlobalFloat("_PhoticSparkle", _reference || Check ? 0 : (float)Settings.Sparkle); _commands.SetGlobalFloat("_PhoticRaw", raw ? 1 : 0); HasGuides = false;
+            bool raw = Upscaler.Rebuilds && Show == View.On && !_reference && !Check, clean = Upscaler.CleansLight && InFrame && AllLight && Show == View.On && !_reference && !Check, grain = raw || clean; int step = raw || FullSize ? 1 : _third && h >= ThirdFrom && !_reference && !Check ? 3 : 2; _commands.SetGlobalFloat("_PhoticStep", step); _commands.SetGlobalVector("_PhoticSize", new Vector4(w / step, h / step, w, h)); _commands.SetGlobalFloat("_PhoticMatte", Settings.Matte); _commands.SetGlobalFloat("_PhoticSparkle", _reference || Check ? 0 : (float)Settings.Sparkle); _commands.SetGlobalFloat("_PhoticRaw", raw ? 1 : 0); HasGuides = false;
             if (Light == null || Light.width != w / step || Light.height != h / step)
             {
                 Release();
@@ -189,6 +213,11 @@ namespace Photic
                 Shine.Create(); _shinePtr = Shine.GetNativeTexturePtr();
                 _framesSeen = 0;
             }
+            clean &= _framesSeen > 0; _commands.SetGlobalFloat("_PhoticClean", clean ? 1 : 0);
+            bool enlarge = clean && Upscaler.Enlarge && step > 1; int turn = (int)(_frame % (step * step)); var pickThen = _pick; var movedThen = _moved; _pick = enlarge ? new Vector2Int(turn % step, (turn / step + turn % step) % step) : Vector2Int.zero; _moved = new Vector2(_pick.x / (float)w, _pick.y / (float)h);
+            _commands.SetGlobalVector("_PhoticPick", (Vector2)_pick); _commands.SetGlobalVector("_PhoticPickThen", (Vector2)pickThen); _commands.SetGlobalFloat("_PhoticEnlarged", enlarge ? 1 : 0);
+            Matrix4x4 shifted = cam.projectionMatrix, calm = cam.nonJitteredProjectionMatrix; _commands.SetGlobalVector("_PhoticShakeThen", _shake); _shake = enlarge && Upscaler.Calm ? new Vector2((shifted.m02 - calm.m02) * w / 2, (shifted.m12 - calm.m12) * h / 2) : Vector2.zero; _commands.SetGlobalVector("_PhoticShake", _shake);
+            var then = _last.Moved(movedThen); var traced = now.Moved(_moved);
 
             if (_reference && (_framesSeen == 0 || !Same(now, _still))) { ReferencePictures = 0; _framesSeen = 0; _still = now; }
             if (_reference) now = _still;
@@ -231,6 +260,7 @@ namespace Photic
                     }
                     c.SetRenderTarget(_guideIds, _guideIds[0]); c.DrawProcedural(Matrix4x4.identity, _material, 5, MeshTopology.Triangles, 3); HasGuides = true;
                 }
+                if (clean) Clean(c, cam, now, enlarge ? w : Light.width, enlarge ? h : Light.height, step);
                 bool paths = replaced = AllLight && Show == View.On;
                 if (paths)
                 {
@@ -258,17 +288,17 @@ namespace Photic
                 {
                     Width = (uint)Light.width, Height = (uint)Light.height, Index = HoldFrame >= 0 ? (uint)HoldFrame : _frame, Trace = _reference ? 3u : _voxels ? 2u : 4u, Bounces = _reference ? ReferencePictures : Bounces,
                     Rays = _reference ? 2 : Rays, GlowBoost = (From & Sources.Glow) != 0 ? GlowBoost : 0, Brightest = Brightest, Check = Check ? 1 : 0,
-                    Eye = now.Eye, Corner = now.Corner, Right = now.Right, Down = now.Down,
-                    PrevEye = _last.Eye, PrevX = _last.X, PrevY = _last.Y, PrevZ = _last.Z,
-                    Water = Lamps.Water, SunDir = Lamps.SunDir, SunColor = Lamps.SunColor, SunFade = Lamps.SunFade, SunWet = Lamps.SunWet, Optics = new Vector4(Settings.Dense, 1 / Settings.Dense, _voxels ? 0 : Settings.Skin, Settings.SkinDeep), Panes = new Vector4(1 / Settings.Pane(Settings.BendCraft), 1 / Settings.Pane(Settings.BendBase), 1 / Settings.Pane(Settings.BendIn), Settings.Pane(Settings.BendIn)), Lamps = lamps,
+                    Eye = now.Eye, Corner = traced.Corner, Right = now.Right, Down = now.Down,
+                    PrevEye = _last.Eye, PrevX = then.X, PrevY = then.Y, PrevZ = _last.Z,
+                    Water = Lamps.Water, SunDir = Lamps.SunDir, SunColor = Lamps.SunColor, SunFade = Lamps.SunFade, SunWet = Lamps.SunWet, Optics = new Vector4(1 / Settings.Pane(Settings.BendAbove), 0, _voxels ? 0 : Settings.Skin, Settings.SkinDeep), Panes = new Vector4(1 / Settings.Pane(Settings.BendCraft), 1 / Settings.Pane(Settings.BendBase), 1 / Settings.Pane(Settings.BendTankIn), Settings.Pane(Settings.BendSea)), Lamps = lamps,
                     Surface = _surfacePtrs[_recorded],
-                    Memory = new Vector4(LightChange.Short(raw ? RawMemory : Settings.MemoryLight), LightChange.Short(raw ? Mathf.Min(RawMemory, 3) : Settings.MemoryDirect), LightChange.Short(raw ? RawMemory : Settings.MemoryShine), LightChange.Short(Settings.MemoryCache, 2)),
+                    Memory = new Vector4(LightChange.Short(grain ? RawMemory : Settings.MemoryLight), LightChange.Short(grain ? Mathf.Min(RawMemory, 3) : Settings.MemoryDirect), LightChange.Short(grain ? RawMemory : Settings.MemoryShine), LightChange.Short(Settings.MemoryCache, 2)),
                     Strength = new Vector4(Settings.Bounced, Settings.Direct, Settings.Reflections, Settings.Least * Settings.NormalLeast),
-                    Reach = new Vector4(Settings.RayDistance, Settings.BounceDistance, 0.045f * Settings.SunSoft * Mathf.Clamp(0.5f + 0.5f * Weather.Waves, 0.6f, 1.8f), RayScene.FadePictures), Waves = new Vector4(0, Settings.Leaves, 0.5f / step, raw ? 1 : 0),
-                    TriangleBudget = (uint)Mathf.Max(1, raw ? 0 : Settings.Smoothing.Int) // stands for the number of smoothing steps here
+                    Reach = new Vector4(Settings.RayDistance, Settings.BounceDistance, 0.045f * Settings.SunSoft * Mathf.Clamp(0.5f + 0.5f * Weather.Waves, 0.6f, 1.8f), RayScene.FadePictures), Waves = new Vector4(0, Settings.Leaves, 0.5f / step, grain ? 1 : 0),
+                    TriangleBudget = (uint)Mathf.Max(1, grain ? 0 : Settings.Smoothing.Int) // stands for the number of smoothing steps here
                 };
                 f.Eye.w = Lamps.CastDepth; f.Right.w = Lamps.ClearWater; f.Down.w = Lamps.Night;
-                f.SunColor.w = (Relief.Active ? 128 : 0) | (Relief.Varied ? 32768 : 0) | (Settings.BendRate.Int == 2 ? 512 : 0) | (Settings.Sparkle > 0 ? 1024 : 0) | (Settings.BendPlants.On ? 0 : 2048) | (Settings.BendNet.On ? 0 : 4096) | (Settings.Thrown.On ? 0 : 8192) | (_voxels ? 4194304 : 0) | Test | (raw || Settings.Smoothing.Int == 0 ? 4 : 0);
+                f.SunColor.w = (Relief.Active ? 128 : 0) | (Relief.Varied ? 32768 : 0) | (Settings.BendRate.Int == 2 ? 512 : 0) | (Settings.Sparkle > 0 ? 1024 : 0) | (Settings.BendPlants.On ? 0 : 2048) | (Settings.BendNet.On ? 0 : 4096) | (Settings.Thrown.On ? 0 : 8192) | (_voxels ? 4194304 : 0) | Test | (grain || Settings.Smoothing.Int == 0 ? 4 : 0);
                 f.Shine = _shinePtr;
                 Ambient.Around(now.Eye, out var around, out var next, out var strength);
                 strength *= Settings.Now(Settings.OpenWater, Lamps.Night); f.Sky = strength; Lamps.SkyShares = strength; f.SkyCube = Pointer(around); f.SkyCube2 = Pointer(next);

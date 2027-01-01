@@ -93,8 +93,8 @@ Shader "Hidden/Photic/Glass"
     {
         float2 sq, slope = SlopeAt(at, d, s, 1, sq);
         float3 n = normalize(float3(-slope.x, 1, -slope.y)); float rough = max(0.5 * (sq.x + sq.y), 0.0008), nv = max(dot(d, n), 0.02);
-        float sin2 = kDense * kDense * (1 - nv * nv), soft = 0.02 + 3 * sqrt(rough), cosT = sqrt(max(1 - sin2, 0)), rs = (kDense * nv - cosT) / (kDense * nv + cosT), rp = (nv - kDense * cosT) / (nv + kDense * cosT), kept = lerp(saturate(0.5 * (rs * rs + rp * rp)), 1, smoothstep(1 - soft, 1 + soft, sin2));
-        float3 out_ = sin2 < 0.999 ? refract(d, -n, kDense) : normalize(float3(d.x, 0.02, d.z)); out_.y = max(out_.y, 0.01); out_ = normalize(out_);
+        float sin2 = kBelow * kBelow * (1 - nv * nv), soft = 0.02 + 3 * sqrt(rough), cosT = sqrt(max(1 - sin2, 0)), rs = (kBelow * nv - cosT) / (kBelow * nv + cosT), rp = (nv - kBelow * cosT) / (nv + kBelow * cosT), kept = lerp(saturate(0.5 * (rs * rs + rp * rp)), 1, smoothstep(1 - soft, 1 + soft, sin2));
+        float3 out_ = sin2 < 0.999 ? refract(d, -n, kBelow) : normalize(float3(d.x, 0.02, d.z)); out_.y = max(out_.y, 0.01); out_ = normalize(out_);
         float w, h, m; _SkyMap.GetDimensions(0, w, h, m); float3 sky = _SkyMap.SampleLevel(linearClampSampler, out_.xz / (1 + out_.y) * 0.454546 + 0.5, clamp(log2(sqrt(rough) * 1.5 * w * 0.35), 0, max(m - 1, 0))).rgb;
         // What is mirrored is the bright water just under the surface, as in Sea.shader: the glow our fog adds along the last half of the way to it. The fog is only known inside the picture,
         // so it is taken from the nearest place there; that also makes this meet the picture without a seam.
@@ -483,7 +483,7 @@ Shader "Hidden/Photic/Glass"
                         // Hidden by the frame, behind something, or off the picture: the traced ray. It knows how far the thing is, and it may be in the picture there after all, sharper.
                         // Otherwise it brings the bare light of what it met, and the water on the way comes on top.
                         bool dry; float4 r = Beyond(i.world, p, n, exact, a ? 1 / (1 + (kPane - 1) * Round()) : kPane, up, dry, sways, lost, gone), thrown = float4(0, 0, 0, 1); if (gone && _GlassHow > 0.5) { r = 0; dry = false; if (first && at.z > 0) at.z = 1; } bool none = r.a <= 0; if (r.a > 2000) { thrown = float4(r.rgb, saturate((r.a - 2100) / 1000)); r = float4(r.rgb, 300); none = up < 1e5; } if (none) r.a = 0; // the traced picture is half as fine, so along the edge of the water some points have no ray
-                        if (b && (none || dry && d.y * max(d.y, 0) < 1 - 1 / (kDense * kDense))) { dry = false; r = float4(0, 0, 0, 300); } // a wave higher than the mean sea: the ray took itself to be in the air, but at such a flat angle no way leads out of the water
+                        if (b && (none || dry && d.y * max(d.y, 0) < 1 - 1 / (kBelow * kBelow))) { dry = false; r = float4(0, 0, 0, 300); } // a wave higher than the mean sea: the ray took itself to be in the air, but at such a flat angle no way leads out of the water
                         // Through the sea's surface, before it met anything.
                         [branch] if (a && !b && !none && !dry) up = Surface_(p, d, true); // through the room and out into the water again
                         bool top = up < 1e5 && (b && (none || dry) || r.a > up); if (top) { bool some = !none && (dry || r.a < 290) && r.a < 290; r = float4(FromBelow(p + d * up, d, up, some ? float4(r.rgb, 1) : 0, thrown), up); dry = false; }
@@ -709,6 +709,42 @@ Shader "Hidden/Photic/Glass"
                 float d = dot(q, _GlassNowZ.xyz), e = dot(then, _GlassPrevZ.xyz); [branch] if (d <= 0 || e <= 0) { discard; return 0; }
                 return float2(dot(q, _GlassNowX.xyz), dot(q, _GlassNowY.xyz)) / d - float2(dot(then, _GlassPrevX.xyz), dot(then, _GlassPrevY.xyz)) / e; // now minus before as part of the picture, like Unity; without the shift that DLSS and FSR ask for
             }
+            ENDCG
+        }
+        // 10: for BeforeGlass.cs, how far the nearest pane is that has water on the eye's side. The glass around the eye has air there and does not count.
+        Pass
+        {
+            Tags { "LightMode" = "PhoticPlace" }
+            Cull Off ZWrite On ZTest LEqual
+            CGPROGRAM
+            #pragma vertex Vert
+            #pragma fragment Frag
+            float4 Frag(V i) : SV_Target { clip(Eye(i.screen.xy / i.screen.w) - i.screen.z); if (SeaBetween(i.world) || !Wet(_GlassSides.x, i.world)) discard; return i.screen.z; }
+            ENDCG
+        }
+        // 11: puts a picture on where such a pane is; 12: empties the two layers there.
+        Pass
+        {
+            Tags { "LightMode" = "PhoticPlace" }
+            Cull Off ZWrite Off ZTest Always Blend One Zero, Zero One
+            CGPROGRAM
+            #pragma vertex Whole
+            #pragma fragment Frag
+            Texture2D _FxPlace, _FxLaid;
+            float4 Whole(uint i : SV_VertexID) : SV_Position { return float4(i == 1 ? 3 : -1, i == 2 ? 3 : -1, 0.5, 1); }
+            float4 Frag(float4 at : SV_Position) : SV_Target { if (_FxPlace.Load(int3(at.xy, 0)).x <= 0) discard; return _FxLaid.Load(int3(at.xy, 0)); }
+            ENDCG
+        }
+        Pass
+        {
+            Tags { "LightMode" = "PhoticPlace" }
+            Cull Off ZWrite Off ZTest Always
+            CGPROGRAM
+            #pragma vertex Whole
+            #pragma fragment Frag
+            Texture2D _FxPlace;
+            float4 Whole(uint i : SV_VertexID) : SV_Position { return float4(i == 1 ? 3 : -1, i == 2 ? 3 : -1, 0.5, 1); }
+            void Frag(float4 at : SV_Position, out float4 a : SV_Target0, out float4 b : SV_Target1) { if (_FxPlace.Load(int3(at.xy, 0)).x <= 0) discard; a = b = float4(0, 0, 0, 1); }
             ENDCG
         }
     }

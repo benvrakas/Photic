@@ -4,7 +4,7 @@ using UnityEngine;
 
 namespace Photic
 {
-    /// Sand and dust that animals throw up. The game shows yellow pictures of smoke for it, the same on every ground, bare rock too. They are hidden here (their bubbles stay), and the silt of that place takes over: Silt.cs near the player, the simple clouds of KickedUp.cs further away.
+    /// Sand and dust that animals throw up. The game shows yellow pictures of smoke for it, the same on every ground, bare rock too. They are hidden here (their bubbles stay), and the silt of that place takes over: a burst with a shape of its own (Bursts), and near the player the moving water of Silt.cs.
     /// The game's effects go on running unseen, so they still say when a sand shark dives or a sea treader sets down a foot, and they are back at once when silt is switched off.
     /// Left alone: the lava lizard, which dives into molten rock where there is no sediment, and the Sea Emperor's one scene, whose clouds are larger than the water that is simulated.
     public static class CreatureDust
@@ -69,12 +69,12 @@ namespace Photic
             int left = 5, most = -1; object key = new object(); for (int i = 0; i < 5; i++) Sediment.Ask(on - Vector3.up * 0.3f + (i == 0 ? Vector3.zero : Quaternion.Euler(0, i * 90, 0) * Vector3.forward * 2.2f), (first, now) => { lock (key) { most = Mathf.Max(most, now); if (--left == 0) _struck.Enqueue((what, on, n, most < 0 ? 0.6f : Mathf.Clamp01(most / 40f))); } });
         }
         private static readonly System.Collections.Concurrent.ConcurrentQueue<(Kind what, Vector3 on, Vector3 up, float share)> _struck = new System.Collections.Concurrent.ConcurrentQueue<(Kind, Vector3, Vector3, float)>();
-        private class Column { public Component Of; public Vector3 Was, From; public float Since, Share, Next; } private static readonly List<Column> _columns = new List<Column>();
+        private class Column { public Component Of; public Vector3 Was; public float Since, Share, Next; } private static readonly List<Column> _columns = new List<Column>();
         /// The last few strikes, for tests.
         public static string Last = "";
         private static void Cloud(Kind what, Vector3 on, Vector3 up, float share)
         {
-            share *= Settings.SiltCreatures; bool near = Silt.Takes(on); Last = $"{what} at {on}, {share:0.00} of the most, {(near ? "moving water" : "simple clouds")}"; if (share < 0.03f) return;
+            share *= Settings.SiltCreatures; bool near = Silt.Takes(on); Last = $"{what} at {on}, {share:0.00} of the most, {(near ? "moving water" : "beyond it")}"; if (share < 0.03f) return;
             int puffs; float wide, much, rise, apart; switch (what)
             {
                 case Kind.ShootOut: puffs = 1; wide = 1.3f; much = 2.2f; rise = 3; apart = 0; break;
@@ -83,34 +83,36 @@ namespace Photic
                 case Kind.Step: puffs = 4; wide = 1; much = 1.4f; rise = 1.5f; apart = 1.4f; break;
                 default: puffs = 1; wide = 0.6f; much = 1.4f; rise = 1.5f; apart = 0; break;
             }
-            float reach = what == Kind.ShootOut ? 2.7f : what == Kind.DiveIn ? 3.2f : what == Kind.Stomp ? 4.8f : what == Kind.Step ? 3.6f : 1.4f; var burst = new Struck { On = on, Up = up, Reach = reach, Since = Time.time, Share = Mathf.Clamp01(share) }; if (_bursts.Count >= 5) _bursts.RemoveAt(0); _bursts.Add(burst);
+            var burst = new Struck { What = what, On = on, Since = Time.time, Share = Mathf.Clamp01(share), Near = near, Seed = Random.value * 10, Drift = Quaternion.Euler(0, Random.value * 360, 0) * Vector3.forward * 0.15f, Tone = Sediment.DustAt(on - up * 0.5f) }; if (_bursts.Count >= 10) _bursts.RemoveAt(0); _bursts.Add(burst);
+            // The moving water gets its silt at once: that is what is left when the burst itself has blown away.
             float turn = Random.value * 360; if (near) for (int i = 0; i < puffs; i++) Silt.Puff(on + up * wide * 0.5f + (i == 0 ? Vector3.zero : Quaternion.Euler(0, turn + i * 360f / (puffs - 1), 0) * Vector3.forward * apart), wide, much * share, up * rise);
-            else for (int i = 0; i < puffs + 3; i++)
-            {
-                var side = Quaternion.Euler(0, turn + i * 137.5f, 0) * Vector3.forward * Mathf.Sqrt((i + 0.3f) / (puffs + 3)); float size = wide * Random.Range(0.75f, 1.25f);
-                KickedUp.Add(on + up * size * 0.5f + side * (apart * 0.7f + wide * 0.6f), size, size * size * size * 2 * share, side * 1.2f + up * rise * Random.Range(0.3f, 1.1f), null, on - up * 0.5f, true);
-            }
-            if (what != Kind.ShootOut) return; Component shark = null; float best = 8 * 8; foreach (var m in KickedUp.Movers) if (m is SandShark) { float d = (m.transform.position - on).sqrMagnitude; if (d < best) { best = d; shark = m; } }
-            burst.Of = shark; if (shark != null) { _columns.RemoveAll(c => c.Of == shark); _columns.Add(new Column { Of = shark, Was = shark.transform.position, From = on - up * 0.5f, Since = Time.time, Share = share }); }
+            if (what != Kind.ShootOut) return; Component shark = null; float best = 8 * 8; foreach (var m in KickedUp.Movers) if (m is SandShark && m != null /* not gone meanwhile */) { float d = (m.transform.position - on).sqrMagnitude; if (d < best) { best = d; shark = m; } }
+            burst.Of = shark; if (shark != null) { burst.Top = shark.transform.position; if (near) { _columns.RemoveAll(c => c.Of == shark); _columns.Add(new Column { Of = shark, Was = shark.transform.position, Since = Time.time, Share = share }); } }
         }
-        // For about a second after a strike the silt there is as dense as sand thrown up, with billows and a crisp edge (Burst in volume.hlsl). Then it is silt like any other.
-        private class Struck { public Vector3 On, Up; public Component Of; public float Reach, Since, Share; } private static readonly List<Struck> _bursts = new List<Struck>();
-        internal static unsafe void Bursts(float* to)
+        // What an animal throws up when it strikes the ground: a cloud with a shape of its own (PuffAt in volume.hlsl) that bursts out of the ground, billows, drifts and thins out. Near the player the silt of the moving water takes over after about two seconds; further away there is none, and the cloud lives on for nine.
+        private class Struck { public Kind What; public Vector3 On, Top, Drift, Tone; public Component Of; public float Since, Share, Seed; public bool Near; } private static readonly List<Struck> _bursts = new List<Struck>();
+        private const float FarFrom = 26, FarTo = 40; // metres. At 24 m such a cloud still has its ragged shape; at 45 m the cells of the fog are so large that it was a soft block
+        internal static unsafe void Bursts(ref int n, float* to, Vector3 eye)
         {
-            _bursts.RemoveAll(b => Time.time - b.Since > 1.9f || b.Since > Time.time); int n = 0; foreach (var b in _bursts)
+            _bursts.RemoveAll(b => Time.time - b.Since > (b.Near ? 3.5f : 9) || b.Since > Time.time); foreach (var b in _bursts)
             {
-                float age = Time.time - b.Since; var top = b.Of != null ? b.Of.transform.position : b.On + b.Up * (1 + age * 2); float* t = to + (1 + 3 * n++) * 12 + 9;
-                t[0] = b.On.x; t[1] = b.On.y; t[2] = b.On.z; t[12] = top.x; t[13] = top.y; t[14] = top.z; t[24] = b.Reach * (1 + age * 0.6f) * (Silt.Takes(b.On) ? 1 : Mathf.Min(1, 0.45f + age * 1.4f)); /* beyond the moving water it has to grow by itself */ t[25] = b.Of != null ? 1.6f : t[24]; t[26] = b.Share * Mathf.Clamp01(1.9f - age) * Mathf.Min(1, Settings.SiltBillows);
+                if (n >= Puffs.Most) return; float t = Time.time - b.Since, seen = Mathf.SmoothStep(1, 0, ((b.On - eye).magnitude - FarFrom) / (FarTo - FarFrom)); if (seen <= 0) continue;
+                float reach, high, low; switch (b.What) { case Kind.ShootOut: reach = 2.7f; high = 1.25f; low = 0.6f; break; case Kind.DiveIn: reach = 3; high = 1.25f; low = 0.6f; break; case Kind.Stomp: reach = 4.4f; high = 0.6f; low = 0.45f; break; case Kind.Step: reach = 3.3f; high = 0.65f; low = 0.45f; break; default: reach = 1.3f; high = 1; low = 0.6f; break; }
+                // Water stops what shoots out within half a second. From then on the cloud only grows by its own whirls, and is thinner the larger it gets.
+                float out1 = 1 - Mathf.Exp(-t / 0.4f), wide = reach * (0.22f + 0.78f * out1 + 0.17f * Mathf.Sqrt(Mathf.Max(0, t - 0.3f))), sinks = Mathf.Exp(-t / 2.5f), stands = b.Near ? 1 - Mathf.SmoothStep(0, 1, (t - 1.2f) / 2.3f) : 1;
+                float thick = 3.2f * b.Share * Mathf.Min(Settings.Kick, 2) * Settings.SiltThick * seen * reach * reach / (wide * wide) * Mathf.Exp(-t / 3.2f) * Mathf.Clamp01((9 - t) / 2) * Mathf.Clamp01(t / 0.05f) * stands;
+                if (b.Of != null && t < 2.2f && !KickedUp.Of(b.Of).Buried) b.Top = b.Of.transform.position; else b.Of = null; float column = b.What == Kind.ShootOut && b.Top != Vector3.zero ? thick * 0.9f * Mathf.Exp(-t * 0.7f) * Mathf.Clamp01(3 - t) : 0;
+                Puffs.Put(to + 20 * n++, b.On + b.Drift * t, wide, high * sinks + low * (1 - sinks), thick, 0.16f + 0.75f * Mathf.Clamp01(t / 4.5f), b.Seed, b.Top, column, (0.6f + 0.4f * Mathf.Min(t, 1)) * (1 + 0.25f * t), b.Tone, 0, t, stands * (b.Near ? 1 : 0), true);
             }
         }
-        /// Sand that runs off a shark for three seconds after it has left the ground.
+        /// Sand that runs off a shark for three seconds after it has left the ground, into the moving water.
         private static void Columns()
         {
             for (int i = _columns.Count - 1; i >= 0; i--)
             {
                 var c = _columns[i]; float age = Time.time - c.Since; if (c.Of == null || age > 3 || age < 0 || age > 0.6f && KickedUp.Of(c.Of).Buried) { _columns.RemoveAt(i); continue; } if (Time.time < c.Next) continue;
-                var at = c.Of.transform.position; var way = at - c.Was; bool near = Silt.Takes(at); float step = near ? 1 / 15f : 0.22f; c.Next = Time.time + step; c.Was = at; if (at.y > Ocean.GetOceanLevel() - 1) continue; float share = c.Share * Mathf.Min(1, 1.5f - age / 2);
-                if (near) Silt.Puff(at, 0.75f, 0.85f * share, Vector3.ClampMagnitude(way / step, 6) * 0.4f); else { float size = Random.Range(0.8f, 1.1f); KickedUp.Add(at, size, size * size * size * 1.8f * share, Vector3.ClampMagnitude(way / step, 6) * 0.15f, null, c.From, true); }
+                var at = c.Of.transform.position; var way = at - c.Was; const float step = 1 / 15f; c.Next = Time.time + step; c.Was = at; if (at.y > Ocean.GetOceanLevel() - 1 || !Silt.Takes(at)) continue; float share = c.Share * Mathf.Min(1, 1.5f - age / 2);
+                Silt.Puff(at, 0.75f, 0.85f * share, Vector3.ClampMagnitude(way / step, 6) * 0.4f);
             }
         }
     }

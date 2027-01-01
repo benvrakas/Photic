@@ -79,7 +79,7 @@ namespace Photic
             var s = NativeRays.GetStats(); float Of(NativeRays.Part p) => NativeRays.Ms(s, p);
             void Blend(int i, float ms) => _ms[i] = _ms[i] == 0 ? ms : Mathf.Lerp(_ms[i], ms, 0.05f);
             Blend(0, Of(NativeRays.Part.Rays) + Of(NativeRays.Part.Smoothing) + Of(NativeRays.Part.LightDrawing) + (float)s.BuildMs); Blend(1, (float)s.VolumeMs); Blend(2, Of(NativeRays.Part.SeaRays) + Of(NativeRays.Part.Waves) + Of(NativeRays.Part.Wet) + Of(NativeRays.Part.Rain));
-            Blend(3, Of(NativeRays.Part.Sky)); Blend(4, Of(NativeRays.Part.GlassRays) + Of(NativeRays.Part.GlassDrawing) + Of(NativeRays.Part.WetGlass)); Blend(5, (float)Dlss.GetStats().GpuMs); Blend(6, Of(NativeRays.Part.Air));
+            Blend(3, Of(NativeRays.Part.Sky)); Blend(4, Of(NativeRays.Part.GlassRays) + Of(NativeRays.Part.GlassDrawing) + Of(NativeRays.Part.WetGlass)); Blend(5, Upscaler.Ms); Blend(6, Of(NativeRays.Part.Air));
         }
         private void Look()
         {
@@ -230,9 +230,11 @@ namespace Photic
             if (Event.current.type == EventType.Repaint) { var r = GUILayoutUtility.GetLastRect(); _places["Changed"] = _window.position + r.center; Top("top changed", r, () => { _moved = !_moved; Fresh(); }, "Shows only what you changed: what differs from the preset or from the quality level in use."); }
             GUILayout.Space(6); { var was = GUI.color; if (_undo.Count == 0) GUI.color = new Color(1, 1, 1, 0.35f); if (GUILayout.Button("Undo", _tab, GUILayout.Width(60), GUILayout.Height(28))) Undo(); GUI.color = was; }
             if (Event.current.type == EventType.Repaint) { var r = GUILayoutUtility.GetLastRect(); _places["Undo"] = _window.position + r.center; Top("top undo", r, Undo, _undo.Count == 0 ? "Takes back the last change, one after the other (Ctrl+Z). Nothing was changed yet." : "Takes back the last change, one after the other (Ctrl+Z). Also a preset, a level or a reset."); }
-            GUILayout.Space(10); GUILayout.Label($"Look: {Settings.Current}{(Settings.Changed ? " (changed)" : "")}      Quality: {(Settings.Level < 0 ? "Custom" : Settings.Levels[Settings.Level])}", _label, GUILayout.Height(28));
+            GUILayout.Space(10); GUILayout.Label($"Look: {Settings.Current}{(Differs ? " (changed)" : "")}      Quality: {(Settings.Level < 0 ? "Custom" : Settings.Levels[Settings.Level])}", _label, GUILayout.Height(28));
             GUILayout.EndHorizontal();
         }
+        private int _differsAt = -1; private bool _differs; // the flag of Settings stays on when a slider is put back; this looks at the numbers
+        private bool Differs { get { if (_differsAt != Settings.Version) { _differsAt = Settings.Version; _differs = GlowStrengths.Own.Count > 0 || Settings.All.Any(s => !s.Local && !s.IsSpeed && Settings.Moved(s)); } return _differs && Settings.Changed; } }
         private bool Check(bool on, string text)
         {
             var r = GUILayoutUtility.GetRect(130, 26, GUILayout.Width(130));
@@ -330,6 +332,10 @@ namespace Photic
             void Move(int by) { int i = now + by; while (i >= 0 && i < n && barred != null && barred(i)) i += by; if (i >= 0 && i < n) set(i); }
             if (Add(id, r, Move, () => { if (n == 2) set(1 - now); else Move(1); })) _help = help.StartsWith("<b>") ? help : $"<b>{name}</b>   {help}";
             Fits(name, _label, 200); GUI.Label(new Rect(r.x, r.y, 200, RowHeight), name, _label); float w = (r.width - 205 - (cost != null ? 85 : 0)) / n;
+            if (choices.Any(c => _tab.CalcSize(new GUIContent(c)).x > (Wide - 290) / n - 3)) // too many to stand side by side, as in Row
+            {
+                float all = w * n - 3; if (GUI.Button(new Rect(r.x + 205, r.y + 2, 30, 26), "<", _tab)) Move(-1); if (GUI.Button(new Rect(r.x + 205 + all - 30, r.y + 2, 30, 26), ">", _tab)) Move(1); if (GUI.Button(new Rect(r.x + 238, r.y + 2, all - 66, 26), choices[now], _tabOn)) { if (now == n - 1) set(0); else Move(1); } n = 0;
+            }
             for (int i = 0; i < n; i++)
             {
                 bool no = barred != null && barred(i); var was = GUI.color; if (no) GUI.color = new Color(1, 1, 1, 0.35f);
@@ -355,8 +361,8 @@ namespace Photic
             if (ExtraFiles.Now is ExtraFiles.Extra now)
             {
                 Heading($"File {ExtraFiles.Step} of {ExtraFiles.Steps}:  {now.Name}  ({Size(now.Megabytes)})");
-                GUILayout.Label((now.Ours ? "Your browser shows Photic's own files on Nexus Mods.\n1. Download \"Photic 2D Effects\" there.\n2. Unpack it into the game folder, or press Open Folder and move photic.pictures out of it into that one.\n" : $"Your browser shows the official page of {(now.Nvidia ? "NVIDIA" : "AMD")}.\n1. Press \"Download raw file\" there: the arrow at the top right of the file.\n2. Press Open Folder and move the file from your downloads into it.\n") + $"{(ExtraFiles.Step < ExtraFiles.Steps ? "As soon as it is there, the page of the next file opens by itself." : "As soon as it is there, you are done.")}", _small);
-                GUILayout.Space(6); GUILayout.BeginHorizontal(); Do("Open Folder", ExtraFiles.OpenFolder, width: 160, help: ExtraFiles.Folder); GUILayout.Space(6); Do("Page Again", ExtraFiles.OpenPage, width: 160, help: now.Page); GUILayout.Space(6);
+                GUILayout.Label((now.Ours ? "Your browser shows Photic's own files on Nexus Mods.\n1. Download \"Photic 2D Effects\" there.\n2. Unpack it into the game folder, or press Open Folder and move photic.pictures out of it into that one.\n" : $"Your browser shows the official page of {(now.Nvidia ? "NVIDIA" : "AMD")}.\n1. Press \"Download raw file\" there: the arrow at the top right of the file.\n2. Press Open Folder and move the file from your downloads into it.{(now.Sub != null ? " It is a folder of its own, because the other network's file has the same name." : "")}\n") + $"{(ExtraFiles.Step < ExtraFiles.Steps ? "As soon as it is there, the page of the next file opens by itself." : "As soon as it is there, you are done.")}", _small);
+                GUILayout.Space(6); GUILayout.BeginHorizontal(); Do("Open Folder", ExtraFiles.OpenFolder, width: 160, help: ExtraFiles.Target); GUILayout.Space(6); Do("Page Again", ExtraFiles.OpenPage, width: 160, help: now.Page); GUILayout.Space(6);
                 Do("Skip This File", ExtraFiles.Skip, width: 160); GUILayout.Space(6); Do("Stop", ExtraFiles.Stop, width: 160); GUILayout.EndHorizontal();
             }
             else if (ExtraFiles.Done)
@@ -395,7 +401,7 @@ namespace Photic
             {
                 if (at % Across == 0) GUILayout.BeginHorizontal();
                 var r = GUILayoutUtility.GetRect(side, side * 0.5f + 22, GUILayout.Width(side)); string look = p; System.Action load = () => { Settings.LoadLook(look); Say("Loaded: " + look); };
-                if (Add("look " + p, r, null, load)) _help = p + ". A look never changes the quality settings." + (Settings.Changed ? " Your own changes are lost, unless you save them as a preset first." : "");
+                if (Add("look " + p, r, null, load)) _help = p + ". A look never changes the quality settings." + (Settings.Changed ? " Your own changes go; Undo brings them back." : "");
                 if (p == Settings.Current) GUI.DrawTexture(new Rect(r.x - 2, r.y - 2, side + 4, side * 0.5f + 4), _fill);
                 GUI.DrawTexture(new Rect(r.x, r.y, side, side * 0.5f), LookPicture.Of(p)); GUI.Label(new Rect(r.x, r.y + side * 0.5f, side, 20), p, _under);
                 if (GUI.Button(r, GUIContent.none, GUIStyle.none)) load();
@@ -411,6 +417,9 @@ namespace Photic
             Choose("start fog", Settings.FogOn.Name, "Cloudy water, light beams, shadows and silt. Finer: sharper beams, but slower. Off: the game's own fog, without Photic's marine snow and silt.", new[] { "Off", "Low", "Medium", "High" }, Settings.FogOn.Value < 0.5f ? 0 : 1 + Mathf.RoundToInt(Settings.FogFine.Value), i => { Settings.FogOn.Value = i > 0 ? 1 : 0; if (i > 0) Settings.FogFine.Value = i - 1; }, null, Cost(1));
             ChooseOf(Settings.SeaOn, Cost(2)); ChooseOf(Settings.SkyOn, Cost(3)); ChooseOf(Settings.AirOn, Cost(6));
             ChooseOf(Settings.Upscaling, Cost(5)); ChooseOf(Settings.FrameGeneration, ""); Later(Settings.FrameGeneration, GUILayoutUtility.GetLastRect());
+            Heading("Reporting a Fault"); GUILayout.BeginHorizontal();
+            Do("Create Report", Report.Create, help: "Puts the logs, your settings and the game's newest crash report into one zip file and opens its folder. Your Windows name is taken out. Nothing is sent by itself. The file crash.dmp stays out, because it holds parts of the game's memory; the text in the zip says where it lies.");
+            GUILayout.Space(10); GUILayout.Label(Report.Busy ? "The report is being made..." : Report.Made != null ? "Ready: " + System.IO.Path.GetFileName(Report.Made) : Report.Failed != null ? "It could not be made: " + Report.Failed : "For a crash, a freeze or anything else that goes wrong", _label, GUILayout.Height(28)); GUILayout.EndHorizontal();
             Heading("This Window"); Choose("menu size", "Menu Size", "How large the text and the buttons of this window are. Larger ones are for a TV or a small screen; long pages then scroll.", new[] { "100%", "125%", "150%" }, System.Array.IndexOf(Sizes, Zoom), i => { Zoom = Sizes[i]; _openChanged = true; }, null, "");
         }
         private List<string> _looks;
@@ -470,6 +479,12 @@ namespace Photic
             string name = (s.Now != null ? s.Now() : s.Color) is string now0 ? $"{s.Name}: {now0}" : s.Name; Fits(name, _label, 265); GUI.Label(new Rect(r.x, r.y, 265, RowHeight), name, _label);
             Later(s, new Rect(r.x, r.y, 260, RowHeight));
             var body = new Rect(r.x + 270, r.y + 1, r.width - 270, 28); float usual = Settings.Normal(s);
+            if (s.Choices != null && Long(s))
+            {
+                float w = body.width - Right - 3; if (GUI.Button(new Rect(body.x, body.y + 2, 30, 24), "<", _tab)) Nudge(s, -1); if (GUI.Button(new Rect(body.x + w - 30, body.y + 2, 30, 24), ">", _tab)) Nudge(s, 1);
+                Fits(s.Text, _tab, w - 66); if (GUI.Button(new Rect(body.x + 33, body.y + 2, w - 66, 24), s.Text, _tabOn)) s.Value = (s.Here + 1) % s.Choices.Length;
+                GUI.Label(new Rect(body.xMax - Right + 8, body.y, NumberWide - 4, 28), $"{s.Here + 1} of {s.Choices.Length}", _later); Reset(s, body); GUI.color = Color.white; return;
+            }
             if (s.Choices != null)
             {
                 float w = (body.width - 4) / s.Choices.Length;
@@ -492,6 +507,8 @@ namespace Photic
             Fits(s.Text, _field, NumberWide); Number(new Rect(body.xMax - Right + 8, body.y + 3, NumberWide, 22), s.Key, s.Text, text => { if (s.Type(text)) Using(s); });
             Reset(s, body); GUI.color = Color.white;
         }
+        private readonly Dictionary<Setting, bool> _long = new Dictionary<Setting, bool>();
+        private bool Long(Setting s) { float width = (Wide - 274) / s.Choices.Length - 3; /* not from the row: while Unity lays out, that has no width yet */ if (!_long.TryGetValue(s, out bool l)) _long[s] = l = s.Choices.Any(c => _tab.CalcSize(new GUIContent(c)).x > width + 0.5f); return l; }
         // "needs restart" or "on closing" beside the name, before anything is changed; orange while a change waits for it.
         private void Later(Setting s, Rect r)
         {
@@ -513,8 +530,8 @@ namespace Photic
         private static readonly Dictionary<string, string> Also = new Dictionary<string, string>
         {
             ["light.mode"] = "rtx rt raytracing ray tracing path tracing gi global illumination voxel fps performance", ["sea.rays.on"] = "sunbeams sun shafts light shafts crepuscular volumetric", ["sea.rays"] = "sunbeams sun shafts light shafts", ["sun"] = "sunlight day brightness", ["night"] = "moon dark",
-            ["least"] = "too dark gamma brighter caves black", ["openwater"] = "ambient dark brighter", ["brightness"] = "too dark bright light", ["gamma"] = "too dark bright", ["air.bank"] = "island haze", ["fog.amount"] = "fog density murky visibility see farther clear water", ["fog.scatter"] = "fog brightness", ["fog.regions"] = "biome fog density per region plateaus shallows", ["fog.edge"] = "distance haze pop-in", ["fog.edge.before"] = "distance haze start", ["fog.clear"] = "visibility see farther", ["fog.lamps"] = "headlights flashlight cone volumetric", ["fog"] = "volumetric fog",
-            ["sea.caustics.on"] = "light patterns net ripples", ["sea.caustics"] = "light patterns net ripples", ["sea.caustics.depth"] = "light patterns fade", ["sea.caustics.deep"] = "light patterns seabed sand", ["sea"] = "water waves surface sea fft", ["sea.height"] = "swell rough", ["sea.wake"] = "waves ripples trail boat", ["glass.worn"] = "dirt dirty scratches", ["reflect.bend"] = "glass bends light refraction distortion", ["glass.bend.craft"] = "refraction distortion cockpit seamoth cyclops prawn", ["glass.bend.base"] = "refraction distortion windows", ["glass.bend.in"] = "refraction distortion aquarium",
+            ["least"] = "too dark gamma brighter caves black", ["openwater"] = "ambient dark brighter", ["brightness"] = "too dark bright light", ["gamma"] = "too dark bright", ["air.bank"] = "island haze", ["fog.amount"] = "fog density murky visibility see farther clear water", ["fog.scatter"] = "fog brightness", ["fog.regions"] = "biome fog density per region plateaus shallows", ["fog.edge"] = "distance haze pop-in", ["fog.edge.before"] = "distance haze start", ["fog.near"] = "turbidity start distance clear zone visibility see farther", ["fog.near.inside"] = "clear zone", ["fog.near.edge"] = "clear zone soft", ["fog.lamps"] = "headlights flashlight cone volumetric", ["fog"] = "volumetric fog",
+            ["sea.caustics.on"] = "light patterns net ripples", ["sea.caustics"] = "light patterns net ripples", ["sea.caustics.depth"] = "light patterns fade", ["sea.caustics.deep"] = "light patterns seabed sand", ["sea"] = "water waves surface sea fft", ["sea.height"] = "swell rough", ["sea.wake"] = "waves ripples trail boat", ["glass.worn"] = "dirt dirty scratches", ["reflect.bend"] = "glass bends light refraction distortion", ["glass.bend.craft"] = "refraction distortion cockpit seamoth cyclops prawn", ["glass.bend.base"] = "refraction distortion windows", ["glass.bend.base.in"] = "refraction distortion windows", ["glass.bend.craft.in"] = "refraction distortion cockpit seamoth cyclops prawn", ["glass.bend.tank.out"] = "refraction distortion containment", ["glass.bend.tank.in"] = "refraction distortion aquarium containment", ["glass.bend.pod.out"] = "refraction distortion escape pod", ["glass.bend.pod.in"] = "refraction distortion escape pod", ["glass.mirror.pod.out"] = "reflection rocket escape pod", ["glass.mirror.pod.in"] = "reflection rocket escape pod",
             ["reflect"] = "mirror gloss shiny ssr rtx", ["reflect.glass"] = "mirror windows", ["bloom"] = "glow glare blur halo", ["edges"] = "dark corners", ["grain"] = "noise film", ["sharpen"] = "blurry blur sharpness", ["dither"] = "banding bands", ["tonemap"] = "aces agx filmic", ["saturation"] = "colorful grey gray", ["temperature"] = "white balance warm cold", ["tint"] = "white balance",
             ["upscaling"] = "dlss fsr fps resolution performance blurry blur taa antialiasing anti-aliasing dlaa", ["upscaler"] = "nvidia amd dlss fsr", ["framegen"] = "fps smooth nvidia amd dlss fsr fluid", ["upscaling.target"] = "fps dynamic resolution", ["rebuild"] = "dlss denoiser rtx nvidia", ["memory.pool"] = "stutter hitch lag fps", ["dx12"] = "directx dx11 d3d api", ["rays.grid"] = "noise resolution fps", ["rays"] = "samples per pixel spp noise fps", ["bounces"] = "fps depth", ["smoothing"] = "denoiser strength denoising noise blur",
             ["view.distance"] = "draw distance render distance lod pop-in detail fps", ["view.far"] = "draw distance render distance lod pop-in", ["view.fade"] = "pop-in popping", ["view.map"] = "draw distance render distance", ["hdr"] = "nits display monitor", ["eyes"] = "eyes glow reaper", ["scales"] = "sparkle fish", ["dust.on"] = "dust particles plankton specks", ["dust"] = "dust particles plankton specks", ["plumes"] = "blood ink gas vents", ["silt"] = "sand mud dirt", ["kick"] = "dust kicked-up sand mud dirt",
@@ -527,7 +544,7 @@ namespace Photic
             ["memory.cache"] = "temporal accumulation",
             ["memory.fog"] = "temporal accumulation",
             ["memory.grid"] = "temporal accumulation",
-            ["flat.mask.on"] = "drops lens screen visor blur", ["flat.mask"] = "drops lens", ["flat.mask.time"] = "drops lens duration", ["pools"] = "moonpool caves flooded waves inside", ["sea.float.back"] = "dive surface",
+            ["flat.mask.on"] = "drops lens screen visor blur", ["flat.mask"] = "drops lens", ["flat.mask.clear"] = "drops lens duration", ["flat.mask.rain"] = "drops lens storm weather visor", ["flat.mask.sway"] = "drops lens visor turning head", ["pools"] = "moonpool caves flooded waves inside", ["sea.float.back"] = "dive surface",
             ["relief"] = "tessellation displacement parallax rocks", ["ground.vary"] = "tiling texture repetition", ["sky"] = "clouds atmosphere", ["cloud.cover"] = "weather overcast", ["weather.storms"] = "bad weather rain", ["sky.lightning"] = "flash epilepsy thunder", ["air.mist"] = "fog", ["air.amount"] = "fog distance", ["air.bank.amount"] = "fog islands hide", ["memory.light"] = "temporal accumulation ghosting lag noise", ["memory.shine"] = "temporal accumulation ghosting lag noise", ["memory.direct"] = "temporal accumulation ghosting trails noise",
         };
         // The everyday words for what has an exact name here, by the first part of the key.
@@ -620,6 +637,7 @@ namespace Photic
         private void Things()
         {
             if (_listed == null) List();
+            Row(Settings.BaseInside); Row(Settings.BaseOutside); GUILayout.Space(6);
             GUILayout.Label("Adjust single glowing objects near you. Swim around to find more.", _small);
             if (_listed.Count == 0) { GUILayout.Space(6); GUILayout.Label("No glowing objects nearby.", _label); }
             Setting kind = null;
@@ -645,7 +663,7 @@ namespace Photic
         {
             Look();
             foreach (string n in GlowStrengths.Own.Keys) if (!_sources.ContainsKey(n)) _sources[n] = new Source { Material = n, Name = Readable(n), Kind = Settings.GlowOther, Seen = -1000 };
-            var order = new List<Setting> { Settings.GlowBase, Settings.GlowVehicle, Settings.GlowPlant, Settings.GlowCreature, Settings.GlowHologram, Settings.GlowOther };
+            var order = new List<Setting> { Settings.BaseInside, Settings.BaseOutside, Settings.GlowVehicle, Settings.GlowPlant, Settings.GlowCreature, Settings.GlowHologram, Settings.GlowOther };
             _listed = _sources.Values.Where(o => Time.unscaledTime - o.Seen < 60 || GlowStrengths.Own.ContainsKey(o.Material)).OrderBy(o => order.IndexOf(o.Kind)).ThenBy(o => o.Name).ThenBy(o => o.Material, System.StringComparer.Ordinal).ToList();
         }
         /// The game's own names look like "Base_interior_01_wallmods_01". Makes that "Interior Wall Panel (1-1)": the numbers stay, or several would be called the same.

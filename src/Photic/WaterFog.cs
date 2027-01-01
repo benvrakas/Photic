@@ -14,7 +14,6 @@ namespace Photic
         public bool On = true;
         public Lit With = Lit.All;
         public float LampStrength = 20, GlowStrength = 6;  // the game multiplies the sun in its fog by 70 as well
-        public float ClearZone = 1;                        // share of the game's fog-free zone in front of the eye that is kept
         public float Density = 1;                          // 1 = as the game
         public bool SeeThrough = true;                     // hand our fog to the game's see-through shaders
         internal readonly WaterMap Map = new WaterMap(); public string CompareMap() => Map.Compare(); public string WaterHere(Vector3 p) => Map.NameHere(p);
@@ -43,7 +42,7 @@ namespace Photic
         internal void Restart() { _packed = 0; _working = false; for (int i = 0; i < 3; i++) _lightKnown[i] = false; }
         internal void Release()
         {
-            PutBack(); Restart(); Rooms.Water(false); Schools.Release(); Floats.Release(); Plumes.PutBack(); EffectLight.PutBack(); NearFog.Release(); _beaming = false; DropBeams();
+            PutBack(); Restart(); Rooms.Water(false); Schools.Release(); Floats.Release(); Plumes.PutBack(); Gas.PutBack(); EffectLight.PutBack(); NearFog.Release(); _beaming = false; DropBeams();
             foreach (var t in new[] { _sumLight, _sumThrough, _fitLoss, _fitGlow, _lightHere }) if (t != null) { t.Release(); UnityEngine.Object.Destroy(t); }
             for (int i = 0; i < 3; i++) { if (i != _set && _sets[i] != null) foreach (var t in _sets[i]) if (t != null) { t.Release(); UnityEngine.Object.Destroy(t); } _sets[i] = null; }
             _sumLight = _sumThrough = _fitLoss = _fitGlow = _lightHere = null; UnityEngine.Object.Destroy(_material); if (_main == this) _main = null;
@@ -57,12 +56,12 @@ namespace Photic
 
         /// Fills in what the card needs for the next frame's fog. The result belongs to the camera of this frame. False when there is nothing to do.
         /// Call Packed once the plugin has it.
-        private const float BareBeams = 0.4f; // TRIAL(T-137): how strong the beam of a light without a lamp is, against that of a lamp
+        private const float BareBeams = 0.4f; // how strong the beam of a light without a lamp is, against that of a lamp
         private float _nextLava, _lava; private bool _nearLava;
         internal bool Pack(Vector3 eye, ref NativeRays.Frame f)
         {
             Rooms.Water(On && Settings.RoomsOn.On); if (!On) { Restart(); return false; }
-            Map.Update(eye);
+            Rooms.Learn(eye, Map); Map.Update(eye);
             var biomes = WaterBiomeManager.main; var water = biomes != null ? biomes.GetComponent<WaterscapeVolume>() : null;
             if (!Map.Ready || water == null) return false;
             // One set of textures for each resolution. They are kept, because materials that are out of use at the moment may still point to them, and an empty slot crashes the driver.
@@ -82,7 +81,7 @@ namespace Photic
             if (Time.unscaledTime >= _nextLava) { _nextLava = Time.unscaledTime + 0.5f; _nearLava = RegionFog.IsLava(Map.NameHere(eye)); }
             _lava = Mathf.MoveTowards(_lava, _nearLava ? 1 : 0, Time.unscaledDeltaTime * 0.5f); at->Rooms[14] = _lava * (1 - Settings.LavaAir);
             float night = Illumination.Main.Lamps.Night;
-            Vector4 even = Shader.GetGlobalVector(ShaderPropertyID._UweTopAmbientColor); even *= Settings.Now(Settings.FogLight, night); even.w = ClearZone * Settings.ClearZone; v.Ambient = even;
+            Vector4 even = Shader.GetGlobalVector(ShaderPropertyID._UweTopAmbientColor); even *= Settings.Now(Settings.FogLight, night); v.Ambient = even; v.Clear = Clear;
             Vector4 sun = Shader.GetGlobalVector(ShaderPropertyID._UweFogLightColor); sun.w *= Settings.Now(Settings.FogSun, night) * Settings.Sun; float plain = sun.x * 0.2126f + sun.y * 0.7152f + sun.z * 0.0722f; sun = Vector4.Lerp(new Vector4(plain, plain, plain, sun.w), sun, Settings.WarmWater); v.Sun = sun;
             v.Tune = new Vector4(LightChange.Short(Settings.MemoryFog, 4), LightChange.Short(Settings.MemoryGrid, 4), Settings.Scatter, Settings.OwnGlow);
             v.Air = new Vector4(water.aboveWaterStartDistance, Density * Settings.Density * Settings.NormalThickness, water.sunAttenuation * Settings.SunDepth, (int)With | (LightChange.Short(Settings.MemoryFog, 4) >= Settings.MemoryFog - 0.01f ? 8 : 0) | (EffectLight.Wanted ? 16 : 0) | (Settings.WaterRate.On ? 32 : 0)); // 8: the light is steady, so the light grid may rest where the picture does not show it
@@ -100,11 +99,13 @@ namespace Photic
                 if (l.Fresh) { _hold[i] = GCHandle.Alloc(l.Data, GCHandleType.Pinned); water3[i] = _hold[i].AddrOfPinnedObject(); l.Fresh = false; }
             }
             v.Fit = new Vector4(FitSize, FitAt, 0, KickedUp.Fill(at->Clouds));
-            v.SumLight = _sumLightPtr; v.SumThrough = _sumThroughPtr; v.FitLoss = _fitLossPtr; v.FitGlow = _fitGlowPtr; v.LightHere = _lightHerePtr; v.PointsOut = EffectLight.AnswerPtr; Silt.Fill(ref v, eye); Rooms.Fill(ref v, eye); EffectLight.Fill(ref v); _haze = Haze(eye); Shader.SetGlobalVector("_FarHaze", _haze); v.Other = new Vector4(Settings.OtherWater, Settings.DeepColor, _haze.x, _haze.y);
+            v.SumLight = _sumLightPtr; v.SumThrough = _sumThroughPtr; v.FitLoss = _fitLossPtr; v.FitGlow = _fitGlowPtr; v.LightHere = _lightHerePtr; v.PointsOut = EffectLight.AnswerPtr; Silt.Fill(ref v, eye); Puffs.Fill(ref v, eye); Rooms.Fill(ref v, eye); EffectLight.Fill(ref v); _haze = Haze(eye); Shader.SetGlobalVector("_FarHaze", _haze); v.Other = new Vector4(Settings.OtherWater, Settings.DeepColor, _haze.x, _haze.y);
             f.Volume = _params;
             _packed++;
             return true;
         }
+        /// The clearer water around the eye: metres to where its edge begins, how wide that is, how thick the water in it is against the usual. The first two metres of the slider bring it in, so that it does not jump at 0.
+        private static Vector4 Clear => new Vector4(Settings.ClearSize, Settings.ClearEdge, Mathf.Lerp(1, Settings.ClearInside, Settings.ClearSize / 2), 0);
         private static void Set(float* to, Vector3 corner, float cell) { to[0] = corner.x; to[1] = corner.y; to[2] = corner.z; to[3] = cell; }
         /// For tests: our fog along the middle of the view, and what the table for see-through things makes of it.
         public string CompareTable(float x = 0.5f, float y = 0.5f)
@@ -189,11 +190,12 @@ namespace Photic
             {
                 if (!Ours(camera)) return true;
                 Inside = cameraInside; _main._material.SetFloat("_Inside", cameraInside && !Rooms.Known ? 1 : 0); _main._material.SetFloat("_RoomHaze", Rooms.HazeAbove); _main._material.SetTexture("_LightHere", _main._lightHere);
-                // The Clear Zone slider is about the haze. What glows keeps the brightness it has with the game's own clear zone.
-                var gi = Illumination.Main; var glow = gi.GlowPicture; float zone = _main.ClearZone * Settings.ClearZone; bool keep = glow != null && zone < 1;
-                Shader.SetGlobalVector("_GlowZone", new Vector4(gi.Lamps.ClearHere, gi.Lamps.ClearHere * zone, keep ? 1 : 0, 0));
+                // The original has no fog on the first metres. Ours has, but what glows keeps the brightness it has there.
+                var gi = Illumination.Main; var glow = gi.GlowPicture; bool keep = glow != null; var clear = Clear;
+                Shader.SetGlobalVector("_GlowZone", new Vector4(gi.Lamps.ClearHere, clear.x * (1 - clear.z), keep ? 1 : 0, 0));
                 Shader.SetGlobalTexture("_Glow", keep ? glow : (Texture)Texture2D.blackTexture);
                 // Sunbeams, at half size.
+                Shader.SetGlobalFloat("_PhoticSteep", Sea.Steep);
                 var m = _main._material; bool rays = Sea.Net(out var net, out var netAt, out var netFar) && Sea.Beams && gi.Lamps.SunDir.y < -0.05f;
                 if (rays)
                 {

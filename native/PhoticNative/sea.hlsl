@@ -162,14 +162,14 @@ bool Thrown(float3 p, float3 dir, float2 slope, Hit h, bool feed, inout uint s, 
 {
     got = 0; if (dir.y < 0.01 || p.y > sunFade.w) return false;
     float3 n = normalize(float3(slope.x, -1, slope.y)); float nv = -dot(n, dir); if (nv < 0.02) { n = normalize(n - dir * (0.02 - nv)); nv = 0.02; }
-    float sin2 = optics.x * optics.x * (1 - nv * nv), cosT = sqrt(max(1 - sin2, 0)), rs = (optics.x * nv - cosT) / (optics.x * nv + cosT), rp = (nv - optics.x * cosT) / (nv + optics.x * cosT); if (sin2 < 1 && rs * rs + rp * rp < 1) return false;
+    float sin2 = panes.w * panes.w * (1 - nv * nv), cosT = sqrt(max(1 - sin2, 0)), rs = (panes.w * nv - cosT) / (panes.w * nv + cosT), rp = (nv - panes.w * cosT) / (nv + panes.w * cosT); if (sin2 < 1 && rs * rs + rp * rp < 1) return false;
     float up = (sunFade.w - p.y) / dir.y; if (up > 1000 || h.dist >= 0 && h.dist < up) return false;
     float3 back = reflect(dir, n); back.y = -abs(back.y) - 0.001; got = Meets(p + dir * up, normalize(back), 1000, feed, s); got.a = 2100 + 1000 * saturate(got.a); return true;
 }
 #endif
 #ifdef GLASS
 // Seen from the water at such a flat angle that nothing gets out: the pane is a mirror, and needs no ray for what is behind it. The one for the mirror gets that share.
-float IntoWater(uint sort) { return sort >= 64 ? panes.z : sort >= 40 ? panes.x : panes.y; } // as optics.y, for the pane a ray goes through
+float IntoWater(uint sort) { return sort >= 64 ? panes.z : sort >= 40 ? panes.x : panes.y; } // how much thinner the air is, as it seems, for the pane a ray goes through
 bool AllMirror(float4 g, float3 view, float3 n) { uint packed = (uint)(g.w + 0.5); return packed >> 18 == 1 && !any(refract(view, n, 1 + (packed & 0x3ffff) / 1000.0)); }
 float4 Mirrored(float3 p, float3 dir, bool feed, inout uint s) { return Beyond(p, dir, Seen(p, dir), feed, s); }
 #endif
@@ -191,13 +191,13 @@ void SeaRays(uint2 id : SV_DispatchThreadID)
         dir = reflect(view, n); dir.y = abs(dir.y) + 0.001; Held[kRay][id] = Meets(p, normalize(dir), 1000, feed, s);
         // Most of what lies below is in the picture already, sharper. So a quarter of the pixels sends this ray in a frame, half of them near the edges, where the bent view leaves the picture. Calm fills the rest. a below 0: none.
         uint turn = (id.x & 1) + (id.y & 1) * 2; bool edge = id.y * 3 > height * 2 || min(id.x, width - 1 - id.x) * 8 < width; Held[kThrough][id].a = -1;
-        if ((flags & 32) && g.x < 200 && (turn == (frame & 3) || edge && turn == 3 - (frame & 3))) { dir = refract(view, n, optics.y); dir.y = min(dir.y, -0.05); Held[kThrough][id] = Meets(p, normalize(dir), kDeepest, feed, s); }
+        if ((flags & 32) && g.x < 200 && (turn == (frame & 3) || edge && turn == 3 - (frame & 3))) { dir = refract(view, n, optics.x); dir.y = min(dir.y, -0.05); Held[kThrough][id] = Meets(p, normalize(dir), kDeepest, feed, s); }
     }
     else
     {
         n = -n; float nv = -dot(n, view); if (nv < 0.02) { n = normalize(n - view * (0.02 - nv)); nv = 0.02; }
-        float sin2 = optics.x * optics.x * (1 - nv * nv), cosT = sqrt(max(1 - sin2, 0)), rs = (optics.x * nv - cosT) / (optics.x * nv + cosT), rp = (nv - optics.x * cosT) / (nv + optics.x * cosT), fresnel = sin2 >= 1 ? 1 : 0.5 * (rs * rs + rp * rp);
-        float3 down_ = reflect(view, n), up = sin2 < 1 ? refract(view, n, optics.x) : float3(0, 1, 0); down_.y = -abs(down_.y) - 0.001; up.y = abs(up.y) + 0.001;
+        float sin2 = panes.w * panes.w * (1 - nv * nv), cosT = sqrt(max(1 - sin2, 0)), rs = (panes.w * nv - cosT) / (panes.w * nv + cosT), rp = (nv - panes.w * cosT) / (nv + panes.w * cosT), fresnel = sin2 >= 1 ? 1 : 0.5 * (rs * rs + rp * rp);
+        float3 down_ = reflect(view, n), up = sin2 < 1 ? refract(view, n, panes.w) : float3(0, 1, 0); down_.y = -abs(down_.y) - 0.001; up.y = abs(up.y) + 0.001;
         // With one ray this must pick the same as Sea.shader: the mirror where it is the stronger of the two.
         if (!(flags & 64)) Held[kRay][id] = Meets(p, normalize(fresnel > 0.5 ? down_ : up), 1000, feed, s);
         else
@@ -237,7 +237,7 @@ void Through(uint2 id)
     {
         // Into a tank: first what is in it, then out again through its far side, or back in where the angle is too flat. There is no fog of ours in it, the game tints it.
         float run = (o.packed & 0x3ffff) / 10000.0; dir = normalize(refract(view, n, panes.z)); Hit h = Seen(p, dir, max(run - 0.05, 0.01)); float4 got; float before = 0;
-        if (h.dist < 0) { float3 m = Tight(o.g.z < 0 ? -o.g.z - 1 : o.g.z), q = p + dir * run, on = refract(dir, -m, panes.w); if (!any(on)) on = reflect(dir, -m); on = normalize(on); before = run; h = Seen(q, on); got = Beyond(q, on, h, feed, s, true, true); if (abs(got.a) < 290 || got.a > 500 && got.a < 1000) got.a += got.a < 0 ? -before : before; }
+        if (h.dist < 0) { float3 m = Tight(o.g.z < 0 ? -o.g.z - 1 : o.g.z), q = p + dir * run, on = refract(dir, -m, 1 / panes.z); if (!any(on)) on = reflect(dir, -m); on = normalize(on); before = run; h = Seen(q, on); got = Beyond(q, on, h, feed, s, true, true); if (abs(got.a) < 290 || got.a > 500 && got.a < 1000) got.a += got.a < 0 ? -before : before; }
         else { got = Beyond(p, dir, h, feed, s, true); got.a = -2 - h.dist; }
         Held[kThrough][id] = got; return;
     }

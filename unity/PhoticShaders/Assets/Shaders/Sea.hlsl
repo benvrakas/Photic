@@ -1,7 +1,11 @@
 // The waves, for every shader that needs them.
 Texture2DArray _SeaShift, _SeaSlope, _SeaSpread; SamplerState trilinearRepeatSampler, sampler_SeaSlope;
-float _PhoticDense; // how much denser water is than air, for light (Settings.Dense)
-#define kDense max(_PhoticDense, 1.0)
+#define kDense 1.333 // how much denser water is than air, for light (Settings.Dense)
+float _PhoticAbove; // the same for whoever looks down into the sea from above, as the player set it
+#define kAbove max(_PhoticAbove, 1.0)
+float _PhoticMirrored; // how clearly it mirrors for whoever looks at it from below: 1 = as in reality, 0 = the plain colour of the water instead
+float _PhoticBelow; // the same for whoever looks at the sea from below, as the player set it
+#define kBelow max(_PhoticBelow, 1.0)
 float4 _SeaSizes;     // metres per layer
 float4 _SeaMore;      // height of the still water, of the wave at the camera above it, amount of old foam in streaks, amount of foam
 

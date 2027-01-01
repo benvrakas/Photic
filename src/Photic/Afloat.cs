@@ -11,7 +11,7 @@ namespace Photic
     public static class Afloat
     {
         private class Thing { public WorldForces Forces; public float Wide, Set, Weight, Before, Speed; public bool Rode; public int Slot, Since; public bool Told; public Vector3 Up = Vector3.up; }
-        private const int First = 2, Most = 29;   // slots of Sea.Ask; 0 is the camera, 1 is for tests, the last one is Splashdown's
+        private const int First = 2, Most = 29;   // slots of Sea.Ask; 0 is the camera, 1 is for tests, the last one is Splashdown's, 32 the camera's again, 33 WetWindow's
         private static readonly AccessTools.FieldRef<WorldForcesManager, List<WorldForces>> All = AccessTools.FieldRefAccess<WorldForcesManager, List<WorldForces>>("m_AllForces");
         private static readonly Dictionary<WorldForces, Thing> _things = new Dictionary<WorldForces, Thing>(); private static readonly Dictionary<Rigidbody, Thing> _bodies = new Dictionary<Rigidbody, Thing>();
         private static readonly List<Thing> _found = new List<Thing>(); private static readonly bool[] _taken = new bool[First + Most];
@@ -31,6 +31,8 @@ namespace Photic
             h.Patch(AccessTools.Method(typeof(Stabilizer), nameof(Stabilizer.FixedUpdate)), postfix: new HarmonyMethod(typeof(Afloat), nameof(Tilt)));
             h.Patch(AccessTools.Method(typeof(WorldForcesManager), "FixedUpdate"), postfix: new HarmonyMethod(typeof(Afloat), nameof(Ride)));
             h.Patch(AccessTools.Method(typeof(UnderwaterMotor), nameof(UnderwaterMotor.UpdateMove)), prefix: new HarmonyMethod(typeof(Afloat), nameof(PutDown)), postfix: new HarmonyMethod(typeof(Afloat), nameof(Carry)));
+            h.Patch(AccessTools.Method(typeof(GroundMotor), nameof(GroundMotor.UpdateMove)), prefix: new HarmonyMethod(typeof(Afloat), nameof(StepUp)), postfix: new HarmonyMethod(typeof(Afloat), nameof(OntoFloor)));
+            h.Patch(AccessTools.Method(typeof(MainCameraControl), "OnUpdate"), postfix: new HarmonyMethod(typeof(Afloat), nameof(EyePlaced)));
         }
         /// Places in the game's code where the sea's level was found and replaced. Must be 5.
         public static int Replaced => _replaced.Count; private static readonly HashSet<MethodBase> _replaced = new HashSet<MethodBase>(); // one in each method; they are gone through again whenever somebody else patches one
@@ -137,6 +139,37 @@ namespace Photic
                 b.AddForce(Vector3.up * ((t.Speed - was + was * b.drag * dt) * Less(deep)), ForceMode.VelocityChange); // its drag is against the water, which moves along
             }
         }
+        // Who stands on something that floats. The game asks the physics for the floor, and there it moves only every tenth of a second, while the picture shows it moving smoothly in between: the player was left behind and lifted again with every step.
+        // So the eye and the hands are put where they would be on the floor in the picture. The player's own body stays where the game has it: moving that made its controller jump by the 8 cm of its skin. Sideways and in turning the game follows the picture by itself.
+        private static float _raise, _in; private static int _when = -9; private static Transform _under; private static Rigidbody _floor;
+        // The same holds for the body: the game's motor only presses it down. A floor that rises comes up into the gap its controller keeps (8 cm) and stays there, while one that sinks takes the body along at once. Walking hides that, for the controller then lifts itself over steps and lands anew in every picture. So whoever stands is lifted by what the floor has risen, and lands anew too.
+        private static Vector3 _held; private static bool _stands; private static float _stepped = -1; private const float Clear = 0.005f; // above the gap, so that the way down ends on the floor and not in it
+        private static Vector3 Foot(GroundMotor m) => m.transform.position + Vector3.up * (m.controller.center.y - m.controller.height * 0.5f);
+        private static void StepUp(GroundMotor __instance)
+        {
+            var m = __instance; if (!_stands || _floor == null || !m.grounded || Time.fixedTime == _stepped || Wanted(m) != Vector3.zero) return; _stepped = Time.fixedTime;
+            float up = (_floor.position + _floor.rotation * _held).y - Foot(m).y + Clear; if (up > 0 && up < 0.5f && m.controller.enabled) m.controller.Move(Vector3.up * up);
+        }
+        private static readonly AccessTools.FieldRef<PlayerMotor, bool> InWater = AccessTools.FieldRefAccess<PlayerMotor, bool>("underWater");
+        /// The game has just placed the eye anew.
+        private static void EyePlaced() { _in = 0; if (Time.frameCount - _when > 1) _raise = 0; LiftEye(); }
+        // Works whichever of the two comes first in a picture, the eye or the motor.
+        private static void LiftEye()
+        {
+            var c = MainCameraControl.main; if (c == null || _raise == _in) return; var by = Vector3.up * (_raise - _in); _in = _raise; c.transform.position += by; if (c.viewModel != null) c.viewModel.transform.position += by;
+        }
+        private static void OntoFloor(GroundMotor __instance)
+        {
+            var m = __instance; _when = Time.frameCount; _stands = false; if (Amount <= 0 || InWater(m)) { _raise = 0; LiftEye(); return; }
+            var on = m.grounded ? m.movingPlatform.activePlatform : null; if (on != _under) { _under = on; _floor = on != null ? on.GetComponentInParent<Rigidbody>() : null; }
+            if (_floor != null && !_floor.isKinematic && _floor.interpolation != RigidbodyInterpolation.None)
+            {
+                var foot = Foot(m); var seen = _floor.transform; _held = Quaternion.Inverse(_floor.rotation) * (foot - _floor.position); _stands = true; _raise = Mathf.Clamp((seen.position + seen.rotation * _held).y - foot.y, -0.5f, 0.5f);
+            }
+            else _raise = m.grounded ? 0 : _raise * Mathf.Exp(-Time.deltaTime / 0.1f); // a jump lets go softly
+            LiftEye();
+        }
+
         // Swimmers go up and down with the water. Their own motor works against still water, so it gets its speed without the wave, and the wave is added again after it.
         // The game takes a step of its physics only every tenth of a second, and the drag eats a quarter of all speed in each: Left is what remains of it, both for lifting and for taking off again.
         private static float Left(Rigidbody b) => Mathf.Max(0.1f, 1 - b.drag * Time.fixedDeltaTime);
@@ -165,7 +198,7 @@ namespace Photic
             float step = Mathf.Clamp((now * Less(Ocean.GetOceanLevel() + _lift - y) - _lift) * (1 - Mathf.Exp(-dt / 0.08f)), -Fastest * dt, Fastest * dt), rise = step / dt; _lift += step;
             // Who comes up fast doesn't leap out of the water: the game slows them only while a button is pressed.
             var own = b.velocity; if (_floats) { own.y = Mathf.Clamp(own.y, -Mathf.Max(0, above - Low) * 5, Mathf.Max(0, High - above) * 5); /* the lower end: looking down a little and swimming pulled the head under */ rise = Mathf.Clamp(rise + (Mathf.Clamp(above, Low, High) - above) * 5, -Fastest, Fastest); }
-            _carried = rise / Left(b); b.velocity = own + Vector3.up * _carried; __result = b.velocity; // TRIAL(T-133): the camera bobs by this speed. Without the wave in it, it twitched by some millimetres at each step of the physics
+            _carried = rise / Left(b); b.velocity = own + Vector3.up * _carried; __result = b.velocity; // the camera bobs by this speed. Without the wave in it, it twitched by some millimetres at each step of the physics
         }
     }
 }

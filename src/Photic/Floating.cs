@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace Photic
 {
@@ -125,7 +126,7 @@ namespace Photic
             _material.SetVector("_NowX", aim.X); _material.SetVector("_NowY", aim.Y); _material.SetVector("_NowZ", aim.Z);
             _material.SetVector("_Eye", new Vector4(aim.Eye.x, aim.Eye.y, aim.Eye.z, picture != null ? 1 : 0));
             int w = camera.pixelWidth, h = camera.pixelHeight; float sea = Ocean.GetOceanLevel();
-            _material.SetVector("_Screen", new Vector4(w, h, camera.projectionMatrix.m11 * h * 0.5f, sea));
+            BeforeGlass.Begin(); _material.SetFloat("_FxSplit", 1); _material.SetVector("_Screen", new Vector4(w, h, camera.projectionMatrix.m11 * h * 0.5f, sea));
             RenderTexture copy = Bubbles > 0 ? before() : null;
             UnityEngine.Graphics.SetRenderTarget(picture);
             float time = Time.time;
@@ -142,6 +143,8 @@ namespace Photic
                 RenderTexture.ReleaseTemporary(copy);
             }
         }
+        /// For BeforeGlass.cs: the bubbles before panes, over the finished glass, as Draw has set them up a moment ago.
+        internal void Again(CommandBuffer c) => c.DrawProcedural(Matrix4x4.identity, _material, 1, MeshTopology.Triangles, 6, Bubbles);
         /// Light below this makes specks fade faster than it does itself: they shine several times as strongly as white dust would, to sparkle in a beam, and that made stars of them in dark water.
         public static float Toe = 0.6f;
         /// How strongly dust shines at the slider's 1, as a share of the brightest a speck can get. At 0.3 all specks before a hull by day gave 1.5 times the light of the game's own dots, a few of them far brighter than any of those, and the user found them too visible; a little above the game's is wanted.

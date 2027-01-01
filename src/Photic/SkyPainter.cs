@@ -27,7 +27,6 @@ namespace Photic
         private Vector4 _madeFor; private bool _shaped; private int _frame, _domeAt, _domeRuns, _seen; private View _last; private Vector2 _lastWind; private Vector4 _shadowAt;
         public RenderTexture Dome => _dome; public RenderTexture Clouds => _clouds[_frame & 1]; public ComputeBuffer Sums => _sums;
         public bool DomeReady => _domeRuns > 0;
-        public static bool RoundAsBefore; // TRIAL(T-134): the round picture with too little shade in its clouds, for sky:round
 
         public SkyPainter(ComputeShader shader, Shader sky)
         {
@@ -76,7 +75,7 @@ namespace Photic
             if (l.Brief) Set("_FlashColor", Vector4.zero);
             for (int i = 0; i < parts && second; i++)
             {
-                int k = _domeAt * 7 % (n * n), x = k % n * Part, y = k / n * Part; c.SetComputeVectorParam(_s, "_Turn", new Vector4(0, 0, _domeRuns * 3 % 64, 0)); c.SetComputeVectorParam(_s, "_DomePart", new Vector4(x, y, _domeRuns == 0 ? 1 : share, RoundAsBefore ? 1 : 0));
+                int k = _domeAt * 7 % (n * n), x = k % n * Part, y = k / n * Part; c.SetComputeVectorParam(_s, "_Turn", new Vector4(0, 0, _domeRuns * 3 % 64, 0)); c.SetComputeVectorParam(_s, "_DomePart", new Vector4(x, y, _domeRuns == 0 ? 1 : share, 0));
                 c.DispatchCompute(_s, 7, Part / 8, Part / 8, 1); c.CopyTexture(_domeNew, 0, 0, x, y, Part, Part, _dome, 0, 0, x, y); if (++_domeAt == n * n) { _domeAt = 0; _domeRuns++; }
             }
             if (l.Brief) Set("_FlashColor", new Vector4(l.Flash.r, l.Flash.g, l.Flash.b, 1));

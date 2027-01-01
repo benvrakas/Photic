@@ -15,10 +15,19 @@ namespace Photic
         private readonly HashSet<int> _fills = new HashSet<int>();
         private static Setting Kind(Light l)
         {
+            if (BaseLamps.Dead(l)) return null; // dark
+            var stick = l.GetComponentInParent<LEDLight>(); if (stick != null && stick.deployed) return InBase(l) ? Settings.BaseInside : Settings.LampsHand; // a light stick that was put down lights the room
             if (l.GetComponentInParent<PlayerTool>() != null || (Player.main != null && Player.main.GetVehicle() == null && l.transform.IsChildOf(Player.main.transform))) return Settings.LampsHand;
             if (l.GetComponentInParent<Vehicle>() != null) return Settings.LampsVehicle;
             var sub = l.GetComponentInParent<SubRoot>();
-            return sub == null ? Settings.LampsOther : sub.isCyclops ? Settings.LampsVehicle : Settings.LampsBase;
+            if (sub != null && sub.isCyclops) return Settings.LampsVehicle;
+            return !BaseLamps.Holds(l) ? Settings.LampsOther : InBase(l) ? Settings.BaseInside : Settings.BaseOutside;
+        }
+        // In a room of a base, not on its hull.
+        internal static bool InBase(Component l)
+        {
+            var home = l.GetComponentInParent<Base>(); if (home == null || home.IsCellEmpty(home.WorldToGrid(l.transform.position))) return false;
+            var built = l.GetComponentInParent<Constructable>(); return built == null || built.allowedInBase;
         }
         /// Beside the beam of a flashlight or a vehicle the game hangs a second lamp that shines all around, so that things nearby are not black. It lights things here too, but not the water:
         /// it hangs right at the eye, and laid a grey veil over the whole picture, also far outside the beam.
@@ -31,7 +40,7 @@ namespace Photic
         /// The game also hangs spotlights in empty water or air, only for the mood, such as nine of 150 m over the Sea Emperor. It paints no cone there. What they light stays as it is, but a real beam
         /// would begin with a hard tip in the middle of nowhere, so theirs is weaker and fades in (volume.hlsl). A lamp is: a cone the game paints itself, a mesh of the same thing close by (2 m at most
         /// in all of the game's files), anything that can move or be built, or a glowing surface close by, which Answer() finds out: the panels in alien halls are things of their own.
-        private const float LampReach = 2.5f, LampGlow = 0.1f;
+        private const float LampReach = 2.5f, LampGlow = 0.1f; // measured in the alien halls: 0.17 to 4.6 beside panels, 0 elsewhere
         private static bool HasLamp(Light l)
         {
             if (l.GetComponentInParent<VFXVolumetricLight>() != null || Indoors(l) || l.GetComponentInParent<PlayerTool>() != null || l.GetComponentInParent<Creature>() != null || l.GetComponentInParent<Rigidbody>() != null) return true;
@@ -41,8 +50,6 @@ namespace Photic
         }
         /// One bit for each of Lamps: a light without a lamp.
         internal uint Bare0, Bare1;
-        /// For tests: TRIAL(T-137) every light has a lamp, as before.
-        public static bool AllLamped;
         private readonly Dictionary<int, Verdict> _verdicts = new Dictionary<int, Verdict>();
         private const float Enough = 0.15f; // share of the lamp's own light that the glow around it must have
         /// For tests: count every lamp.
@@ -217,10 +224,10 @@ namespace Photic
                 }
                 if (Count >= Most) break;
                 if (!_kind.TryGetValue(id, out var kind)) { _kind[id] = kind = Kind(l); if (Fill(l)) _fills.Add(id); }
-                float times = kind * Settings.LampsAll; if (times <= 0) continue;
+                float times = (kind != null ? kind : Settings.GlowOn.On ? 0 : Settings.LampsOther) * Settings.LampsAll; if (times <= 0) continue;
                 var c = l.color.linear * (Mathf.GammaToLinearSpace(l.intensity) * times); // how Unity itself combines them with this game's settings
                 bool spot = l.type == LightType.Spot, soft = Whole && !KeepAll, wide = v != null && !v.Beam && (v.Is == Role.Flames || v.Alone);
-                if (spot && !AllLamped && _verdicts.TryGetValue(id, out var its) && its.Bare) { if (Count < 32) Bare0 |= 1u << Count; else Bare1 |= 1u << (Count - 32); }
+                if (spot && _verdicts.TryGetValue(id, out var its) && its.Bare) { if (Count < 32) Bare0 |= 1u << Count; else Bare1 |= 1u << (Count - 32); }
                 Lamps[Count++] = new NativeRays.Lamp
                 {
                     At = l.transform.position + (wide ? v.Offset : Vector3.zero), Range = soft ? -l.range : l.range, Color = Vector3.Scale(new Vector3(c.r, c.g, c.b), keep), Dir = spot ? l.transform.forward : wide ? v.Half : Vector3.zero,
@@ -250,7 +257,7 @@ namespace Photic
         /// w: strength across its way. The same light comes down on more or less ground than that, so that flat ground stays as bright as it was, less what the sea throws back. A sun overhead counts as let in whole.
         internal static Vector4 Bent(Vector3 d)
         {
-            float k = Settings.SunBends.On ? Settings.Dense : 1; d = d.normalized; if (k < 1.0001f) return new Vector4(d.x, d.y, d.z, 1);
+            const float k = Settings.Dense; d = d.normalized; if (!Settings.SunBends.On) return new Vector4(d.x, d.y, d.z, 1);
             float wide = Mathf.Sqrt(d.x * d.x + d.z * d.z), side = 0, down = 0; if (d.y >= -1e-3f) { var flat = Flat(d, k); return new Vector4(flat.x, flat.y, flat.z, 0); }
             var let = LetIn(wide, -d.y, Sea.Steep, k); side = let.x; down = let.y; float x = wide > 1e-4f ? d.x / wide : 0, z = wide > 1e-4f ? d.z / wide : 0, top = (k - 1) / (k + 1);
             return new Vector4(x * side, -down, z * side, let.z / (1 - top * top) * -d.y / down);

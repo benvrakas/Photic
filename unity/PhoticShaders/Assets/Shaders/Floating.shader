@@ -5,6 +5,7 @@ Shader "Hidden/Photic/Floating"
     CGINCLUDE
     #pragma target 5.0
     #include "UnityCG.cginc"
+    #include "BeforeGlass.hlsl"
     Texture3D _LightHere, _SumThrough; SamplerState linearClampSampler; Texture2D _CameraDepthTexture, _Before;
     float4 _VolumeDepth;                    // nearest, farthest, slices, how much wider the grid is
     float4 _Move, _LastX, _LastY, _LastZ;   // the camera the grid was made for: one frame ago
@@ -112,10 +113,11 @@ Shader "Hidden/Photic/Floating"
                 o.uv = c; o.at = Clip(uv + q * radius); o.depth = d; o.middle = float4(uv, radius);
                 o.light = float4(Calm(light.rgb, 0.8) * _Speck.w, b.alpha * light.a * min(1, b.size * b.size / (drawn * drawn)) * saturate((d - 0.12) * 6)); return o;
             }
-            float3 Picture(float2 uv) { return min(_Before.SampleLevel(linearClampSampler, saturate(uv), 0).rgb, 20); }
+            Texture2D _FxBehind; // the picture with the finished glass
+            float3 Picture(float2 uv) { uv = saturate(uv); return min(_FxPart.x > 1.5 ? _FxBehind.SampleLevel(linearClampSampler, uv, 0).rgb : _Before.SampleLevel(linearClampSampler, uv, 0).rgb, 20); }
             float4 Frag(V i) : SV_Target
             {
-                float r = length(i.uv); clip(1 - r);
+                Split(i.at.xy / _Screen.xy, i.depth); float r = length(i.uv); clip(1 - r);
                 float3 n = float3(i.uv, sqrt(max(0, 1 - r * r))); float2 up = normalize(float2(_NowX.y, _NowY.y) * _Screen.xy + 1e-5);
                 // Through the middle: the picture behind, made smaller. Towards the rim it bends away faster and faster.
                 float bend = 1 + 1.6 * r * r; float3 behind = Picture(i.middle.xy + i.uv * i.middle.zw * bend * 1.5);

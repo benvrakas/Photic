@@ -35,8 +35,8 @@ namespace Photic
         /// The plugin writes into this one; named before the rays so that Unity brings it into the right state (NativeRays.Record).
         internal static ComputeBuffer Map => _shades ? _map : null;
 
-        internal static void Install() { Shader.SetGlobalTexture("_AirCells", Sea.Nothing); _nothing = new ComputeBuffer(1, 4); _nothing.SetData(new[] { -1e6f }); Shader.SetGlobalBuffer("_AirShade", _nothing); Shader.SetGlobalVector("_SunMaps", Vector4.zero); Shader.SetGlobalTexture("_AirSum", Sea.Nothing); Shader.SetGlobalTexture("_AirGlow", Sea.Nothing); Shader.SetGlobalTexture("_AirSky", Texture2D.blackTexture); Shader.SetGlobalTexture("_AirBanks", Texture2D.blackTexture); Shader.SetGlobalTexture("_AirWisps", Texture2D.blackTexture); Shader.SetGlobalVector("_AirOn", Vector4.zero); } // an empty slot crashes the driver
-        private static void Off() { if (!Working) return; Working = Banks = _known = false; Shader.SetGlobalVector("_AirOn", Vector4.zero); }
+        internal static void Install() { IslandCloud.Install(); Shader.SetGlobalTexture("_AirCells", Sea.Nothing); _nothing = new ComputeBuffer(1, 4); _nothing.SetData(new[] { -1e6f }); Shader.SetGlobalBuffer("_AirShade", _nothing); Shader.SetGlobalVector("_SunMaps", Vector4.zero); Shader.SetGlobalTexture("_AirSum", Sea.Nothing); Shader.SetGlobalTexture("_AirGlow", Sea.Nothing); Shader.SetGlobalTexture("_AirSky", Texture2D.blackTexture); Shader.SetGlobalTexture("_AirBanks", Texture2D.blackTexture); Shader.SetGlobalTexture("_AirWisps", Texture2D.blackTexture); Shader.SetGlobalVector("_AirOn", Vector4.zero); } // an empty slot crashes the driver
+        private static void Off() { if (!Working) return; Working = Banks = _known = false; IslandCloud.Forget(); Shader.SetGlobalVector("_AirOn", Vector4.zero); }
 
         private static ComputeBuffer _nothing; private static bool _shades; private static Vector3 _shadeEye; private static Ask _ask;
         /// The two maps of where the sun reaches (air.hlsl): for the fog above the water, and for the sun on the sea (Sea.shader), also with that fog off and from below. False: there are none, and the sun reaches everywhere.
@@ -69,7 +69,7 @@ namespace Photic
             float dawn = Lucky(n * 3, often * 1.35f * fit) * Smooth(3, 5.8f, hour) * (1 - Smooth(7.2f, 10, hour));
             float dusk = 0.6f * Lucky(n * 3 + 1, often * 0.35f * fit) * Smooth(17, 19, hour) * (1 - Smooth(20, 22.5f, hour));
             float dark = 0.45f * Lucky(night * 3 + 2, often * 0.45f * fit) * Mathf.Max(Smooth(20, 22.5f, hour), 1 - Smooth(3, 5.5f, hour));
-            float storm = Weather.Force ?? Weather.Storm(weather, Settings.Storms), after = Weather.Force.HasValue ? 0 : 0.8f * Mathf.Min(1, often * 2) * Mathf.Clamp01(1.3f * (Weather.Storm(weather - 190, Settings.Storms) - storm));
+            float storm = Weather.Force ?? (Watch.InMenu ? Weather.Now : Weather.Storm(weather, Settings.Storms)), after = Weather.Force.HasValue ? 0 : 0.8f * Mathf.Min(1, often * 2) * Mathf.Clamp01(1.3f * (Weather.Storm(weather - 190, Settings.Storms) - storm));
             return Mathf.Max(Mathf.Max(dawn, dusk), Mathf.Max(dark, after)) * (1 - Smooth(0.08f, 0.4f, storm)) * (1 - Smooth(0.15f, 0.5f, Wind(weather)));
         }
 
@@ -84,7 +84,7 @@ namespace Photic
                 _s = Plugin.Shader<ComputeShader>("Air.compute"); _c = new CommandBuffer { name = "Photic air" }; _cells[0] = Make("cells", RenderTextureFormat.RHalf); _cells[1] = Make("cells, before", RenderTextureFormat.RHalf); _sum = Make("added up", RenderTextureFormat.ARGBHalf); _banks = MakeMap("banks", RenderTextureFormat.RGHalf); _wisps = MakeMap("wisps", RenderTextureFormat.RHalf); _glow = Make("lamps", RenderTextureFormat.ARGBHalf);
                 _lampList = new ComputeBuffer(MostLamps, 48);
             }
-            Working = true; Banks = Settings.BankOn.On && !HideBanks; _turn++;
+            Working = true; Banks = Settings.BankOn.On && !HideBanks && Player.main != null; _turn++;
 
             // ---- The day and the weather ----
             Vector3 sun = sky.SunDir.normalized, night = -sky.GetRealLightDirection().normalized; bool dark = sun.y < -0.12f; Vector3 way = dark ? night : sun;
@@ -106,11 +106,12 @@ namespace Photic
             Color all = Heavens.Average; float grey = Smooth(0.5f, 0.95f, cover); c.SetGlobalVector("_AirAll", new Vector4(all.r, all.g, all.b, grey));
             float near = 1e9f; for (int i = 0; i < 2; i++)
             {
-                // TRIAL(T-125): a low bank, about as wide as the island (land up to 230 m from the middle, 84 and 156 m high), so that sky and Aurora stay free. Gone ashore.
-                float far = new Vector2(eye.x - Islands[i].x, eye.z - Islands[i].z).magnitude; near = Mathf.Min(near, far); _bank[i] = Banks ? Settings.BankMist * Smooth(200, 480, far) : 0; c.SetGlobalVector(i == 0 ? "_AirBankA" : "_AirBankB", new Vector4(Islands[i].x, sea, Islands[i].z, _bank[i] * 0.0048f));
+                // TRIAL(T-125): as one comes closer the cloud draws back behind the island (BankThick keeps the air around the eye clear), and it is gone ashore.
+                float far = new Vector2(eye.x - Islands[i].x, eye.z - Islands[i].z).magnitude; near = Mathf.Min(near, far); _bank[i] = Banks && Settings.BankMist > 0 ? Smooth(0.45f * IslandCloud.Clear, 1.25f * IslandCloud.Clear, far) : 0; c.SetGlobalVector(i == 0 ? "_AirBankA" : "_AirBankB", new Vector4(Islands[i].x, sea, Islands[i].z));
             }
             if (near < 1100) Shore(eye, sea); else _shore = false; Vector4 land = Land; if (Settings.BankMist > 0) land = new Vector4(Mathf.Max(land.x, eye.x - 700), Mathf.Max(land.y, eye.z - 700), Mathf.Min(land.z, eye.x + 700), Mathf.Min(land.w, eye.z + 700)); // with the whole map loaded the islands only have to be hidden from afar
-            c.SetGlobalVector("_AirBankSize", new Vector4(210, 30, (float)(clock * 0.35 % 200000), Banks && _shore ? 1 : 0)); c.SetGlobalVector("_AirLand", land);
+            bool cloud = _bank[0] + _bank[1] > 0; float newer = 0; if (cloud) newer = IslandCloud.Paint(c, eye, sea, (float)(clock * 0.35 % 200000), Islands, _bank, Settings.BankMist, new Vector4(all.r, all.g, all.b, grey)); else IslandCloud.Forget();
+            c.SetGlobalVector("_AirBankSize", new Vector4(IslandCloud.Wide, cloud ? 1 : 0, newer, Banks && _shore ? 1 : 0)); c.SetGlobalVector("_AirLand", land);
             if (_haze.z > 0)
             {
                 float blown = (float)(clock * 0.35 % 200000); c.SetComputeVectorParam(_s, "_AirWind", new Vector4(blown * 0.765f, blown * 0.644f, (float)(clock % 200000), Settings.AirVary)); // so slowly that only a time lapse shows it
@@ -119,7 +120,7 @@ namespace Photic
                 _wispsAt = new Vector4(Corner(eye.x, 1), Corner(eye.z, 1), 1f / MapSide, 0); c.SetGlobalVector("_AirWispsAt", _wispsAt); c.SetComputeTextureParam(_s, 4, "_WispsOut", _wisps); c.DispatchCompute(_s, 4, MapSide / 8, MapSide / 8, 1); c.GenerateMips(_wisps);
                 _banksAt.w = 62 * Settings.AirMistHeight; _wispsAt.w = _turn * 0.618034f % 1; c.SetGlobalVector("_AirBanksAt", _banksAt); c.SetGlobalVector("_AirWispsAt", _wispsAt); c.SetGlobalTexture("_AirBanks", _banks); c.SetGlobalTexture("_AirWisps", _wisps);
             }
-            if (_haze.z > 0)
+            if (_haze.z > 0 || _lampCount > 0)
             {
                 // Unity draws see-through things from far to near, by their middles: this one after all that are more than 3 m away and before the sea, whose middle is the eye.
                 if (_layer == null) _layer = new Material(Plugin.Shader<Shader>("Mist.shader")) { hideFlags = HideFlags.HideAndDontSave }; _layer.SetFloat("_Inside", WaterFog.Inside ? 1 : 0);

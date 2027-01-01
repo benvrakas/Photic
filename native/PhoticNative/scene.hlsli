@@ -26,8 +26,8 @@ cbuffer Frame : register(b0)
     float4 air;                                // x = strength of our own sky, 0 = the game's images of the surroundings everywhere; yzw = light that comes out of the sea, seen from above
     float4 netX, netY;                         // the game's own picture of the light under the waves: place in the world to place in the picture. Used while ripple.z is below 0; above it, netX is the map of the soft light far down instead: its middle, strength
     float4 sunWet;                             // the sun's light under water: where it goes, bent at the sea's surface, and w = how strong it is across its way, so that flat ground gets as much as before
-    float4 optics;                             // x = how much denser water is than air, for light; y = 1 / x; z = how much light gets through skin, 0 = none; w = how deep, in metres
-    float4 panes;                              // the same for glass, whose bend the player can weaken: 1 / how much denser it seems outside a vehicle, outside a base, in a tank; w = 1 / z
+    float4 optics;                             // x = 1 / how much denser the sea seems to whoever looks into it from above; y is free; z = how much light gets through skin, 0 = none; w = how deep, in metres
+    float4 panes;                              // the same for glass, whose bend the player can weaken: 1 / how much denser it seems outside a vehicle, outside a base, in a tank; w = how much denser the water seems when one looks at the sea from below
     float4 craftX, craftY, craftZ, craftMore;  // the vehicle around the eye: from a place counted from the eye now to the same part of it in the last picture, counted from the eye then. craftMore.x = up to how many metres away a mirrored thing is taken to be part of it
     float4 rippleFar;                          // the second, coarser map of the light under the waves: its middle, metres across (0 = none); w = how far down caustics keep, 1 = usual
 };
@@ -217,6 +217,7 @@ void WithShine(Material m, float2 uv, float lod, float perMetre, inout Hit h)
     float3 c = (Sharp(m.sharpCap) ? SharpAt(m.sharpCap, uv, perMetre) : AlbedoMaps.SampleLevel(Linear, float3(uv, m.capAlbedo), lod)).rgb * m.capTint.rgb, all = h.albedo + min(c, 1 - h.albedo);
     h.thin *= h.albedo / max(all, 1e-4); h.albedo = all;
 }
+static const float kAir = 1 / 1.333; // how much thinner air is than water, for light (Settings.Dense)
 static const uint kSolid = 1, kLayers = 2, kOutside = 8; // which things a ray looks for: everything solid, or only the layers painted over the ground, or everything solid but the vehicle around the eye
 
 static bool pastPlants = false; // the ray goes through whatever sways
@@ -327,7 +328,7 @@ Hit Trace(float3 from, float3 dir, float spread, float far, uint which = kSolid)
 Hit TraceWet(inout float3 from, inout float3 dir, float spread, float far, out float before)
 {
     before = 0; float up = dir.y > 0.02 ? (sunFade.w - from.y) / dir.y : -1;
-    if (((uint)sunColor.w & 8192) || up <= 0 || up > min(far, 80) || optics.x < 1.001 || 1 - dir.y * dir.y < optics.y * optics.y) return Trace(from, dir, spread, far);
+    if (((uint)sunColor.w & 8192) || up <= 0 || up > min(far, 80) || 1 - dir.y * dir.y < kAir * kAir) return Trace(from, dir, spread, far);
     Hit h = Trace(from, dir, spread, up); if (h.dist >= 0) return h;
     float3 way = Through(from, dir, up); from += dir * up; from.y = sunFade.w - 0.001; dir.y = -dir.y; h = Trace(from, dir, spread, min(far - up, 25)); h.clear *= way; before = up; return h;
 }

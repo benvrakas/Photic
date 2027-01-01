@@ -7,7 +7,7 @@ Shader "Hidden/Photic/MaskWater"
     #pragma target 5.0
     #include "UnityCG.cginc"
     float4 _MaskSet; // width of the picture in halves of its height; seconds since coming up; strength; seed
-    float _MaskDry;
+    float _MaskDry; float3 _MaskLine; // how far a place of the glass is below the water of this picture, in halves of its height: for its x, its y and in the middle
     struct Drop { float2 at; float size, seed; float2 middle; float whole; }; // one bulge of a drop, and the drop. seed: for running drops how wide their track is, 0 for the others
     StructuredBuffer<Drop> _MaskDrops; struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; nointerpolation float2 own : TEXCOORD1; float2 from : TEXCOORD2; };
     static const float2 Corners[6] = { float2(-1, -1), float2(1, -1), float2(1, 1), float2(-1, -1), float2(1, 1), float2(-1, 1) };
@@ -70,7 +70,7 @@ Shader "Hidden/Photic/MaskWater"
             float Streams(float2 p, float t, float cells, float wide, float seed)
             {
                 float c = floor(p.x * cells), k = c * 7.31 + seed, r = Noise(float2(k, 3.7)), y = p.y + t * (0.5 + 0.9 * r); // each at its own speed
-                float middle = (r - 0.5) * 0.4 + (Noise(float2(k, y * 1.3)) - 0.5) * 0.75 + (Noise(float2(k + 40, y * 5)) - 0.5) * 0.3, w = wide * (0.5 + 0.9 * Noise(float2(k + 80, y * 6))), d = (p.x * cells - c - 0.5 - middle) / (cells * w); [branch] if (abs(d) >= 1) return 0;
+                float middle = (r - 0.5) * 0.4 + (Noise(float2(k, y * 1.3)) - 0.5) * 0.75 + (Noise(float2(k + 40, y * 5)) - 0.5) * 0.3, w = wide * lerp(3.4, 1, smoothstep(0.1, 0.8, t)) * (0.5 + 0.9 * Noise(float2(k + 80, y * 6))), d = (p.x * cells - c - 0.5 - middle) / (cells * w); [branch] if (abs(d) >= 1) return 0;
                 float dry = 0.5 + t * 0.4 + 1.2 * smoothstep(0.65, 1.05, t) + (Noise(float2(k + 20, 9.1)) - 0.5) * 1.1; return smoothstep(dry, dry + 0.05, Noise(float2(k + 60, y * 1.5)) + (Noise(float2(k + 90, y * 9)) - 0.5) * 0.35) * w * (1 - d * d);
             }
             // The sheet of water: thinner from the top, torn unevenly. It is even, so one sees through it as through a window; only its swollen torn edge and the streams bend the view, in narrow places. x: height, y: 1 where it is.
@@ -81,7 +81,7 @@ Shader "Hidden/Photic/MaskWater"
             }
             float4 Frag(v2f_img i) : SV_Target
             {
-                float2 uv = i.uv, high = uv; if (_MainTex_TexelSize.y < 0) high.y = 1 - high.y; float2 p = (uv * 2 - 1) * float2(_MaskSet.x, 1), one = float2(1 / _MaskSet.x, 1); float strong = min(_MaskSet.z, 1), film = 0, glint = 0, dark = 0; float2 bend = 0;
+                float2 uv = i.uv, high = uv; if (_MainTex_TexelSize.y < 0) high.y = 1 - high.y; float2 p = (uv * 2 - 1) * float2(_MaskSet.x, 1), one = float2(1 / _MaskSet.x, 1); float strong = min(_MaskSet.z, 1) * smoothstep(0, -0.03, dot(_MaskLine, float3(p, 1))), film = 0, glint = 0, dark = 0; float2 bend = 0;
                 [branch] if (_MaskSet.y < 1.1)
                 {
                     const float s = 0.003; float2 here = Film(p), slope = float2(Film(p + float2(s, 0)).x - here.x, Film(p + float2(0, s)).x - here.x) / s; film = here.y; bend = slope * 0.02;

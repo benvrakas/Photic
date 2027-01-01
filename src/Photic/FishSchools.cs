@@ -53,7 +53,7 @@ namespace Photic
         /// The glow of all schools near the camera, ready for the plugin. Valid until the next call.
         internal Spot* Fill(Vector3 eye, float night, out int count)
         {
-            var at = Fish(eye, night, out count); at = (Spot*)_spots.GetUnsafePtr(); Holograms.Add(at, MostSpots, eye, ref count); return count > 0 ? at : null;
+            var at = Fish(eye, night, out count); at = (Spot*)_spots.GetUnsafePtr(); Holograms.Add(at, MostSpots, eye, ref count); Gas.Light(at, MostSpots, eye, ref count); return count > 0 ? at : null;
         }
         private Spot* Fish(Vector3 eye, float night, out int count)
         {

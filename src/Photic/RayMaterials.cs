@@ -215,17 +215,21 @@ namespace Photic
             bool levels = _levels != GlowStrengths.Levels; _levels = GlowStrengths.Levels;
             foreach (var e in _entries.Values)
             {
-                float s = GlowStrengths.Lit(e.Name); bool again = levels && e.On != null && !IsGround(e.On) && (GlowLevels.Holds(e.On) || GlowStrengths.Level(e.Name, out _)); if (s == Table[e.Index].Strength && !again) continue;
+                float s = GlowStrengths.Lit(e.Name); bool again = levels && e.On != null && !IsGround(e.On) && (GlowLevels.Holds(e.On) || GlowStrengths.Level(e.Name, out _) || GlowStrengths.Tint(e.Name) != Vector3.one); if (s == Table[e.Index].Strength && !again) continue;
                 Table[e.Index].Strength = s; if (again) Emission(e.On, ref Table[e.Index]); Changed.Add(e.Index);
             }
         }
         // How strongly it glows, by day and at night. The textures are chosen in Convert.
         private static void Emission(Material m, ref NativeRays.Material o)
         {
+            Glowing(m, ref o); var t = GlowStrengths.Tint(m.name); if (t != Vector3.one) { o.Glow.x *= t.x; o.Glow.y *= t.y; o.Glow.z *= t.z; }
+        }
+        private static void Glowing(Material m, ref NativeRays.Material o)
+        {
             GlowLevels.Get(m, out var parts, out var sig, out var crystal, out bool both);
             if (HasSig(m)) { float d = Mathf.Max(sig.y, sig.w * 0.001f, 1e-6f); o.Glow = new Vector4(d, d, d, sig.w / d); }
             if (IsCrystal(m)) { float d = Mathf.Max(crystal.x, crystal.y * 0.001f); var c = m.GetColor("_SquaresColor").linear * (m.GetFloat("_GlowStrength") * 0.25f * d); o.Glow = new Vector4(c.r, c.g, c.b, d > 0 ? crystal.y / d : 1); }
-            else if (m.IsKeywordEnabled("MARMO_EMISSION") && m.HasProperty("_Illum") && m.GetTexture("_Illum") != null)
+            else if (GlowPicture(m) != null)
             {
                 float day = parts.x, night = parts.y;
                 // The colour carries the strength by day, w how much stronger or weaker it is at night. Things that only glow at night keep a trace by day.
@@ -240,6 +244,9 @@ namespace Photic
         private static float Nearby(float size) { float r = Mathf.Min(size * 0.06f * Settings.GlowInner, 12); return r * r; }
         internal void ApplyNearby() { foreach (var e in _entries.Values) if (e.Size > 0) { float n = Nearby(e.Size); if (n == Table[e.Index].Nearby) continue; Table[e.Index].Nearby = n; Changed.Add(e.Index); } }
         public string NameAt(int index) { foreach (var e in _entries.Values) if (e.Index == index) return e.Name; return "?"; }
+
+        // TRIAL(T-169): where the game's own shader is given no picture, it takes white: the thing then has, or glows in, the plain color of its material. Common in mods; in the game itself some thirty dark or yellow panels.
+        private static Texture GlowPicture(Material m) { if (!m.IsKeywordEnabled("MARMO_EMISSION") || !m.HasProperty("_Illum")) return null; var t = m.GetTexture("_Illum"); return t != null ? t : Texture2D.whiteTexture; }
 
         private static bool Capped(Material m) => Relief.Is(m) ? m.IsKeywordEnabled("CAPPED") : m.HasProperty("_CapTexture"); // our own ground shader has the properties of both
         private static bool IsGround(Material m) => m.shader.name.StartsWith("UWE/Terrain/Triplanar") || Relief.Is(m);
@@ -294,6 +301,7 @@ namespace Photic
                 o.ST = new Vector4(s.x, s.y, f.x, f.y);
                 if (m.HasProperty("_Color")) o.Tint = m.GetColor("_Color").linear;
             }
+            else if (m.HasProperty("_MainTex") && m.HasProperty("_Color")) o.Tint = m.GetColor("_Color").linear;
             else o.Tint = new Color(0.55f, 0.5f, 0.42f).linear;
             if (HasSig(m))
             {
@@ -303,7 +311,7 @@ namespace Photic
                 if (m.HasProperty("_BotColor2")) o.Tint = (m.GetColor("_Color").linear + m.GetColor("_Color2").linear + m.GetColor("_BotColor").linear + m.GetColor("_BotColor2").linear) * 0.25f;
                 if (IsGrass(m)) o.Cutoff = Mathf.Max(0.05f, m.GetFloat("_Cutoff"));
             }
-            var glow = m.IsKeywordEnabled("MARMO_EMISSION") && m.HasProperty("_Illum") ? m.GetTexture("_Illum") : null;
+            var glow = GlowPicture(m);
             if (IsCrystal(m)) { o.GlowMap = _glow.Take(Texture2D.whiteTexture); o.GlowTexture = Texture2D.whiteTexture.GetInstanceID(); }
             else if (glow != null)
             {

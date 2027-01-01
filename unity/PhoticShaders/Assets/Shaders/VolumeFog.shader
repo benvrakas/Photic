@@ -22,7 +22,7 @@ Shader "Hidden/Photic/VolumeFog"
             #include "Beams.hlsl"
             float4 _SkyFogColor, _Corner, _Right, _Down;
             Texture2D _Glow; float4 _GlowZone; // glowing surfaces; the game's clear zone in metres, 0, 1 = use this
-            float _PhoticPaint; // tests: a surface this much brighter
+            float _SlopeBefore; float _PhoticPaint; // tests: a surface this much brighter
             float _Inside, _SpaceTransition, _SkyFogDensity, _UweFogEnabled; Texture2D _BeamsBy;
 
             // Between waves the sea draws back from ground that lies below its middle height. 1 = under water, 0 = laid bare. p: seen from above, far: metres to it.
@@ -52,7 +52,7 @@ Shader "Hidden/Photic/VolumeFog"
                 float z = sky ? 5000 : LinearEyeDepth(raw); // open water has no end. Ending it at the camera's far limit drew a line along the horizon, below the sea's surface that goes on
                 float3 ray = _Corner.xyz + _Right.xyz * i.uv.x + _Down.xyz * i.uv.y;                         // in the world, 1 long towards the middle
                 float3 seen = float3((i.uv * 2 - 1 - float2(unity_CameraProjection._13, unity_CameraProjection._23)) / float2(unity_CameraProjection._11, unity_CameraProjection._22), -1);
-                float away = length(ray), slope = dot(seen, _UweVsWaterPlane.xyz), high = _UweVsWaterPlane.w; // height above the water: the camera's, and its change per metre
+                float away = length(ray), slope = _SlopeBefore > 0 ? dot(seen, _UweVsWaterPlane.xyz) : ray.y /* TRIAL(T-171) */, high = _UweVsWaterPlane.w; // height above the water: the camera's, and its change per metre
 
                 // Cut the path where it crosses the surface, per pixel. The grid is far too coarse to draw that line itself.
                 // With the lens half in the water, every pixel starts either in the air or in the water, whatever is true for the middle of the camera.

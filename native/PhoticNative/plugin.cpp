@@ -90,7 +90,7 @@ struct FrameParams
 struct VolumeParams
 {
     uint32_t grid[4]; float depth[4], fog[4], ambient[4], sun[4], air[4], water[3][4], light[3][4]; int32_t moved[3][4]; float fit[4], tune[4], clouds[128][3][4];
-    int32_t silt[4], siltWas[4]; float siltStep[4], siltMore[4], movers[16][3][4], points[64][4], siltLook[4]; int32_t sediment[4], siltFar[4], siltFarWas[4]; float other[4], rooms[132][4]; /* Rooms.cs */ uint32_t bare[4]; /* RayLamps.cs */ // silt.hlsl; siltWas, sediment, siltFar and siltFarWas are filled in here
+    int32_t silt[4], siltWas[4]; float siltStep[4], siltMore[4], movers[16][3][4], points[64][4], siltLook[4]; int32_t sediment[4], siltFar[4], siltFarWas[4]; float other[4], rooms[132][4]; /* Rooms.cs */ uint32_t bare[4]; /* RayLamps.cs */ float clear[4], puffs[120][4]; /* Puffs.cs */ // silt.hlsl; siltWas, sediment, siltFar and siltFarWas are filled in here
     // Up to here it is the constant buffer of volume.hlsl.
     void *sumLight, *sumThrough, *fitLoss, *fitGlow, *lightHere, *pointsOut;
     const float* newWater[3];                  // 32x32x32 cells of 12 numbers when a level has changed: loss + clear zone, scatter + sun, glow
@@ -1898,6 +1898,8 @@ API int SNM_Swap(const char* pass, const void* code, uint32_t size)
 API int SNM_ClockDriver() { return g_d3d && g_d3d->GetDevice() && hooks::InstallClock(g_d3d->GetDevice(), g_d3d->GetCommandQueue()); }
 /// Small buffers of the whole game in large blocks of memory, see frame_hooks.h.
 API int SNM_PoolMemory(int on) { if (!g_d3d || !g_d3d->GetDevice()) return 0; bool ok = !on || hooks::InstallMemory(g_d3d->GetDevice()); hooks::UseMemory(on != 0); return ok; }
+API int SNM_GuardBudget(uint32_t* over) { return g_d3d && g_d3d->GetDevice() && hooks::GuardBudget(g_d3d->GetDevice(), over); }
+API int SNM_GuardSamplers(uint32_t* made, uint32_t* swapped) { return g_d3d && g_d3d->GetDevice() && hooks::GuardSamplers(g_d3d->GetDevice(), made, swapped); }
 API void SNM_MemoryUse(hooks::MemoryUse* u) { *u = hooks::GetMemoryUse(); }
 API void SNM_ReadClock(hooks::Clock* all) { hooks::ReadClock(all); }
 API void SNM_GetStats(Stats* s)

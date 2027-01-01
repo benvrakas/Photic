@@ -22,7 +22,8 @@ namespace Photic.EarlyStart
 
         public static void Initialize()
         {
-            var log = Logger.CreateLogSource("Photic early start");
+            var log = Logger.CreateLogSource("Photic early start"); var args = Environment.GetCommandLineArgs();
+            StartReport.Write(log); if (!args.Contains("-photic-test") || args.Any(a => a.StartsWith("photic-settings="))) StartReport.Mark(Folder, log); // tests leave the player's folder alone
             try
             {
                 if (DirectX12(log) == false) { log.LogInfo("no DirectX 12, so no frame generation"); return; }
@@ -39,6 +40,7 @@ namespace Photic.EarlyStart
                 log.LogInfo(ok == 1 ? $"ready for the game's window: frame generation {(frames ? "on" : "off")}, HDR output {(hdr > 0 ? "on" : "off")}" : "frame generation and HDR output could not start");
             }
             catch (Exception e) { log.LogError(e); } // the game must always start
+            finally { StartReport.Flush(); }
         }
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Unicode)] private delegate int Redirect(string name, string copy);

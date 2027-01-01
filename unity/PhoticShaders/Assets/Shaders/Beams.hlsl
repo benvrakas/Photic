@@ -1,6 +1,6 @@
 // Beams of sunlight in the water: how much more or less light than on average the waves send to every point along a view. For VolumeFog.shader, and for Glass.shader where the picture does not show the place. Needs WaterGrid.hlsl.
 float4 _RippleAt, _RippleFar, _RippleSun; // middle of the wave map, 0, strength; way of the sunlight, height of the water
-Texture2DArray<float> _RippleMap;
+Texture2DArray<float> _RippleMap; float _PhoticSteep; // the usual slope of the waves
 // As Beams() in native/PhoticNative/cache.hlsli, minus the average.
 float One(float2 uv, float layer, float mip, float coarse) { float b = _RippleMap.SampleLevel(linearClampSampler, float3(uv + 0.5, layer), mip); b *= b / (1 + 0.19 * exp2(-mip - coarse)); b *= 13 / (12 + b); return max(-1, (b - 1) * _RippleAt.w); }
 float Beam(float3 p, float wide)
@@ -35,12 +35,15 @@ float4 BeamsBy(float3 ray, int steps, float jitter)
     if (_RippleAt.w <= 0 || _RippleSun.y > -0.05) return 0;
     float high = _UweVsWaterPlane.w, from = 0, top = 1e9, reach = BeamReach(), ratio = _VolumeDepth.y / _VolumeDepth.x, mirror = InMirror(ray); // top: how far the surface is
     if (high > 0) { if (ray.y >= 0) return 0; from = high / -ray.y; } else if (ray.y > 0) top = -high / ray.y;
+    // The mirror is not flat. A slope of the waves turns what is mirrored by twice as much: up and down by all of that, to the sides less, the flatter the view. A beam that stands at a slant is smeared across its width by both, more with every metre behind the surface;
+    // one that comes straight down only by the second. Mirrored as by a flat sea, slanting beams stood above the horizon as sharp angles.
+    float smear = 2 * _PhoticSteep * length(ray) * length(float2(length(_RippleSun.xz) / -_RippleSun.y, ray.y / length(ray)));
     float end = log(reach / _VolumeDepth.x) / log(ratio); float4 places = min(reach, top) * float4(BeamPlaces, 1), sum = 0;
     for (int n = 0; n < steps; n++)
     {
-        float k = (n + jitter) / steps * end, d = _VolumeDepth.x * pow(ratio, k); float3 q = ray * (from + d); float4 share = step(d, places);
-        if (d > top) { q.y = -2 * high - q.y; k = log(max(dot(q + _Move.xyz, _LastZ.xyz), _VolumeDepth.x) / _VolumeDepth.x) / log(ratio); share = float4(0, 0, 0, mirror); }
-        sum += dot(SunOn(q, k), BeamBright) * Beam(_WorldSpaceCameraPos + q, 0.12 + d * 0.006) * share;
+        float k = (n + jitter) / steps * end, d = _VolumeDepth.x * pow(ratio, k); float3 q = ray * (from + d); float4 share = step(d, places); float wide = 0.12 + d * 0.006;
+        if (d > top) { wide += smear * (d - top); q.y = -2 * high - q.y; k = log(max(dot(q + _Move.xyz, _LastZ.xyz), _VolumeDepth.x) / _VolumeDepth.x) / log(ratio); share = float4(0, 0, 0, mirror); }
+        sum += dot(SunOn(q, k), BeamBright) * Beam(_WorldSpaceCameraPos + q, wide) * share;
     }
     // Times 2, so that they show at strength 1 as well as the game's own did. From above one looks along the beams and through the waves: far weaker than from the side.
     return sum * (2 * end * _VolumeDepth.z / steps * lerp(1, 0.3, saturate(high * 2)) * BeamTurn(ray));

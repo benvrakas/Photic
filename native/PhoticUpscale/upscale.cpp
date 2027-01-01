@@ -12,6 +12,7 @@
 #include <nvsdk_ngx.h>
 #include <nvsdk_ngx_helpers.h>
 #include <nvsdk_ngx_helpers_dlssd.h>
+#include <algorithm>
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
@@ -33,9 +34,9 @@ struct Job
     float motionX, motionY;                     // turns the motion picture's numbers into pixels of the small picture, from now to before
     float nearest, farthest, tall, sharpness;   // only for FSR
     ID3D12Resource *diffuse, *specular, *normals, *hit; // only for ray reconstruction: colour of the surface and of its shine, normal with roughness, how far reflected things are
-    float toView[16], toClip[16]; uint32_t rebuild, pad;
+    float toView[16], toClip[16]; uint32_t rebuild, preset; // preset: which network ray reconstruction uses, 1 = A; 0 = the one its file takes by itself
 };
-struct Stats { double gpuMs; uint32_t drawn, failed, created; int32_t lastError; uint32_t markers, noState; };
+struct Stats { double gpuMs; uint32_t drawn, failed, created; int32_t lastError; uint32_t markers, noState; double lightMs; };
 
 static std::mutex g_lock; std::mutex& NgxLock() { return g_lock; }
 static std::string g_log, g_log2;                // the second comes from other threads, and from inside AMD's calls
@@ -44,7 +45,7 @@ static ID3D12CommandQueue* g_queue;
 static bool g_started;
 static NVSDK_NGX_Parameter* g_params;
 static Job g_jobs[64]; static uint32_t g_nextJob;
-static Job g_now;                               // render thread
+static Job g_now, g_nowLight;                   // render thread. TRIAL(T-174) light: ray reconstruction that only cleans the traced light, in the middle of the picture, before DLSS enlarges it
 static Stats g_stats;
 
 static void Log(const char* f, ...)
@@ -55,8 +56,8 @@ static void Log(const char* f, ...)
 
 namespace framegen { void Log(const char* f, ...) { char b[512]; va_list a; va_start(a, f); vsnprintf(b, sizeof b, f, a); va_end(a); static std::mutex own; std::lock_guard<std::mutex> hold(own); if (g_log2.size() < 60000) { g_log2 += b; g_log2 += '\n'; } } }
 
-struct Feature { NVSDK_NGX_Handle* handle = nullptr; uint32_t w = 0, h = 0, W = 0, H = 0, model = 0; bool rebuild = false; };
-static Feature g_feature;
+struct Feature { NVSDK_NGX_Handle* handle = nullptr; uint32_t w = 0, h = 0, W = 0, H = 0, model = 0, preset = 0; bool rebuild = false; };
+static Feature g_feature, g_lightFeature;
 struct Old { NVSDK_NGX_Handle* handle; uint32_t at; };
 static std::vector<Old> g_old;                  // still used by frames on their way to the card
 static uint32_t g_turn;
@@ -66,9 +67,9 @@ static const uint32_t kTimes = 16;
 static ComPtr<ID3D12QueryHeap> g_queries; static ComPtr<ID3D12Resource> g_times; static uint64_t* g_read; static double g_tick;
 static void MakeTimer()
 {
-    D3D12_QUERY_HEAP_DESC q = { D3D12_QUERY_HEAP_TYPE_TIMESTAMP, kTimes * 2 };
+    D3D12_QUERY_HEAP_DESC q = { D3D12_QUERY_HEAP_TYPE_TIMESTAMP, kTimes * 4 }; // the second half is for the light
     D3D12_HEAP_PROPERTIES h = { D3D12_HEAP_TYPE_READBACK };
-    D3D12_RESOURCE_DESC d = { D3D12_RESOURCE_DIMENSION_BUFFER, 0, kTimes * 16, 1, 1, 1, DXGI_FORMAT_UNKNOWN, { 1, 0 }, D3D12_TEXTURE_LAYOUT_ROW_MAJOR };
+    D3D12_RESOURCE_DESC d = { D3D12_RESOURCE_DIMENSION_BUFFER, 0, kTimes * 32, 1, 1, 1, DXGI_FORMAT_UNKNOWN, { 1, 0 }, D3D12_TEXTURE_LAYOUT_ROW_MAJOR };
     uint64_t f = 0;
     if (FAILED(g_device->CreateQueryHeap(&q, IID_PPV_ARGS(&g_queries))) || FAILED(g_device->CreateCommittedResource(&h, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&g_times)))
         || FAILED(g_times->Map(0, nullptr, (void**)&g_read)) || !g_queue || FAILED(g_queue->GetTimestampFrequency(&f))) { g_queries.Reset(); return; }
@@ -88,13 +89,13 @@ static void AtMarker(ID3D12GraphicsCommandList* list, UINT id)
     if (id == 2) { framegen::AtMarker(list, g_device); return; }
     if (id == 3) { hdr::AtMarker(list); return; }
     std::lock_guard<std::mutex> hold(g_lock);
-    const Job j = g_now; g_turn++;
+    const bool light = id == 4; const Job j = light ? g_nowLight : g_now; if (!light) g_turn++;
     for (size_t i = 0; i < g_old.size();) if (g_turn - g_old[i].at > 8) { NVSDK_NGX_D3D12_ReleaseFeature(g_old[i].handle); g_old.erase(g_old.begin() + i); } else i++;
     if (!j.on || !j.color || !j.output) return;
-    uint32_t t = g_turn % kTimes;
+    uint32_t t = g_turn % kTimes + (light ? kTimes : 0);
     if (g_queries)
     {
-        uint64_t a = g_read[t * 2], b = g_read[t * 2 + 1]; if (b > a) g_stats.gpuMs = (b - a) * g_tick;   // from 16 frames ago
+        uint64_t a = g_read[t * 2], b = g_read[t * 2 + 1]; if (b > a) (light ? g_stats.lightMs : g_stats.gpuMs) = (b - a) * g_tick;   // from 16 frames ago
     }
     if (j.fsr)
     {
@@ -106,8 +107,8 @@ static void AtMarker(ID3D12GraphicsCommandList* list, UINT id)
         Measured(list, t); return;
     }
     if (!g_started || !g_params) return;
-    Feature& f = g_feature;
-    if (!f.handle || f.w != j.smallW || f.h != j.smallH || f.W != j.fullW || f.H != j.fullH || f.model != j.model || f.rebuild != (j.rebuild != 0))
+    Feature& f = light ? g_lightFeature : g_feature;
+    if (!f.handle || f.w != j.smallW || f.h != j.smallH || f.W != j.fullW || f.H != j.fullH || f.model != j.model || f.rebuild != (j.rebuild != 0) || f.preset != j.preset)
     {
         if (f.handle) g_old.push_back({ f.handle, g_turn });
         f = {};
@@ -125,12 +126,14 @@ static void AtMarker(ID3D12GraphicsCommandList* list, UINT id)
             NVSDK_NGX_DLSSD_Create_Params d = {}; d.InDenoiseMode = NVSDK_NGX_DLSS_Denoise_Mode_DLUnified; d.InRoughnessMode = NVSDK_NGX_DLSS_Roughness_Mode_Packed; d.InUseHWDepth = NVSDK_NGX_DLSS_Depth_Type_HW;
             d.InWidth = j.smallW; d.InHeight = j.smallH; d.InTargetWidth = j.fullW; d.InTargetHeight = j.fullH; d.InPerfQualityValue = c.Feature.InPerfQualityValue;
             d.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes | NVSDK_NGX_DLSS_Feature_Flags_DepthInverted;
+            for (const char* k : { NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_DLAA, NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_Quality, NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_Balanced,
+                NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_Performance, NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_UltraPerformance }) NVSDK_NGX_Parameter_SetUI(g_params, k, j.preset);
             r = NGX_D3D12_CREATE_DLSSD_EXT(list, 1, 1, &f.handle, g_params, &d);
         }
         else r = NGX_D3D12_CREATE_DLSS_EXT(list, 1, 1, &f.handle, g_params, &c);
         if (NVSDK_NGX_FAILED(r)) { f.handle = nullptr; g_stats.lastError = r; if (g_stats.failed++ < 5) Log("DLSS could not be made: 0x%08x, %ux%u to %ux%u", r, j.smallW, j.smallH, j.fullW, j.fullH); return; }
-        f.w = j.smallW; f.h = j.smallH; f.W = j.fullW; f.H = j.fullH; f.model = j.model; f.rebuild = j.rebuild != 0; g_stats.created++;
-        Log("DLSS made: %ux%u to %ux%u, %s", f.w, f.h, f.W, f.H, f.rebuild ? "ray reconstruction" : "upscaling only");
+        f.w = j.smallW; f.h = j.smallH; f.W = j.fullW; f.H = j.fullH; f.model = j.model; f.rebuild = j.rebuild != 0; f.preset = j.preset; g_stats.created++;
+        Log("DLSS made: %ux%u to %ux%u, %s %u", f.w, f.h, f.W, f.H, f.rebuild ? "ray reconstruction, network" : "upscaling only, model", f.rebuild ? f.preset : f.model);
     }
     if (g_queries) list->EndQuery(g_queries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, t * 2);
     if (j.rebuild)
@@ -165,7 +168,7 @@ static void UNITY_INTERFACE_API OnRenderEvent(int id, void* data)
     if (id == 3) { framegen::Next(*(FrameJob*)data); return; }
     if (id == 4) return;
     if (id == 5) { hdr::Next(*(HdrJob*)data); return; }
-    std::lock_guard<std::mutex> hold(g_lock); g_now = *(Job*)data;
+    std::lock_guard<std::mutex> hold(g_lock); (id == 6 ? g_nowLight : g_now) = *(Job*)data;
 }
 
 API void UNITY_INTERFACE_API UnityPluginLoad(IUnityInterfaces* u)
@@ -197,14 +200,12 @@ API void SNU_GetShown(watch::Counts* c) { *c = watch::Get(); }
 /// For tests: writes down everything that goes to the screen until SNU_StopWatch puts it into <file>.csv and .raw.
 API int SNU_StartWatch(int strips) { return watch::Start(strips) ? 1 : 0; }
 API int SNU_StopWatch(const wchar_t* file) { return watch::Stop(file) ? 1 : 0; }
-/// 1 = DLSS works on this PC. 0 = not on DirectX 12. Anything negative: an NGX error, see the log.
-API int SNU_Start(const wchar_t* dlls, const wchar_t* data)
+static int StartNgx(const wchar_t* dlls, const wchar_t* data)
 {
-    std::lock_guard<std::mutex> hold(g_lock);
-    if (!g_device) return 0;
-    if (g_started) return 1;
-    const wchar_t* paths[] = { dlls };
-    NVSDK_NGX_FeatureCommonInfo info = {}; info.PathListInfo.Path = paths; info.PathListInfo.Length = 1;
+    // Folders with a ; between them. NVIDIA's part takes each file from the first one that has it.
+    static std::wstring parts[2]; const wchar_t* paths[2]; uint32_t count = 0; std::wstring all = dlls; // static: it keeps the pointers
+    for (size_t from = 0; count < 2 && from < all.size();) { size_t to = (std::min)(all.find(L';', from), all.size()); parts[count] = all.substr(from, to - from); paths[count] = parts[count].c_str(); count++; from = to + 1; }
+    NVSDK_NGX_FeatureCommonInfo info = {}; info.PathListInfo.Path = paths; info.PathListInfo.Length = count;
     info.LoggingInfo.LoggingCallback = NgxLog; info.LoggingInfo.MinimumLoggingLevel = NVSDK_NGX_LOGGING_LEVEL_ON; info.LoggingInfo.DisableOtherLoggingSinks = true;
     // The number only has to be one of a kind; it names this project to the driver.
     NVSDK_NGX_Result r = NVSDK_NGX_D3D12_Init_with_ProjectID("5f3c1f0a-7f0e-4c58-9a1d-2e6b7a9d4c11", NVSDK_NGX_ENGINE_TYPE_CUSTOM, "2019.4", data, g_device, &info);
@@ -221,6 +222,16 @@ API int SNU_Start(const wchar_t* dlls, const wchar_t* data)
     if (!g_queries) MakeTimer(); g_started = true;
     return 1;
 }
+/// 1 = DLSS works on this PC. 0 = not on DirectX 12. Anything negative: an NGX error, see the log.
+API int SNU_Start(const wchar_t* dlls, const wchar_t* data) { std::lock_guard<std::mutex> hold(g_lock); return !g_device ? 0 : g_started ? 1 : StartNgx(dlls, data); }
+/// Stops NVIDIA's part and starts it with other folders, for the other network of ray reconstruction. No picture that uses it may be on its way to the card any more. 0 = not possible, because its frame generation runs.
+API int SNU_Restart(const wchar_t* dlls, const wchar_t* data)
+{
+    if (dlssg::Started()) return 0; std::lock_guard<std::mutex> hold(g_lock); if (!g_device || !g_started) return 0;
+    if (g_feature.handle) NVSDK_NGX_D3D12_ReleaseFeature(g_feature.handle); g_feature = {}; if (g_lightFeature.handle) NVSDK_NGX_D3D12_ReleaseFeature(g_lightFeature.handle); g_lightFeature = {}; for (auto& o : g_old) NVSDK_NGX_D3D12_ReleaseFeature(o.handle); g_old.clear();
+    if (g_params) NVSDK_NGX_D3D12_DestroyParameters(g_params); g_params = nullptr; NVSDK_NGX_Result r = NVSDK_NGX_D3D12_Shutdown1(g_device); g_started = false; if (NVSDK_NGX_FAILED(r)) Log("NGX did not stop: 0x%08x", r);
+    return StartNgx(dlls, data);
+}
 /// 1 = ray reconstruction can be used. Asked after SNU_Start.
 API int SNU_CanRebuild()
 {
@@ -229,7 +240,7 @@ API int SNU_CanRebuild()
     Log("ray reconstruction available %d, start result 0x%08x", can, init); return can ? 1 : 0;
 }
 /// 1 = NVIDIA's own frame generation can be used. Asked after SNU_Start.
-API int SNU_CanMakeFrames() { { std::lock_guard<std::mutex> hold(g_lock); if (!g_started) return 0; } return dlssg::Start() ? 1 : 0; }
+API int SNU_CanMakeFrames() { { std::lock_guard<std::mutex> hold(g_lock); if (!g_started) return 0; } return (int)dlssg::Start(); } // how many for every real one, 0 to 3
 /// Copies one frame's settings; the pointer goes along with the render event.
 API void* SNU_Job(const Job* j) { std::lock_guard<std::mutex> hold(g_lock); Job* at = &g_jobs[g_nextJob++ % 64]; *at = *j; return at; }
 API void* SNU_RenderEvent() { return (void*)OnRenderEvent; }

@@ -19,7 +19,7 @@ namespace Photic
         private static Vector3 Hue(float degrees) { var c = Color.HSVToRGB(Mathf.Repeat(degrees / 360, 1), 0.75f, 1); return Rgb(c.r, c.g, c.b); }
         private static Color[] Paint(System.Func<Setting, float> of)
         {
-            var o = new Color[W * H]; bool night = of(Settings.Night) > 1.3f; float fog = of(Settings.FogOn) > 0.5f ? of(Settings.Density) * 4 * (1 - 0.4f * of(Settings.ClearZone)) : 1.5f, rough = Mathf.Clamp01(of(Settings.Rain));
+            var o = new Color[W * H]; bool night = of(Settings.Night) > 1.3f; float fog = of(Settings.FogOn) > 0.5f ? of(Settings.Density) * 4 * (1 - 0.4f * (1 - of(Settings.ClearInside)) * Mathf.Clamp01(of(Settings.ClearSize) / 20)) : 1.5f, rough = Mathf.Clamp01(of(Settings.Rain));
             float day = (night ? 0.3f : 1) * Mathf.Lerp(0.35f, 1, Mathf.Sqrt(Mathf.Clamp01(of(Settings.OpenWater)))) * Mathf.Lerp(0.5f, 1, Mathf.Clamp01(of(Settings.Sun))) * (1 - 0.5f * rough), deep = 0.7f + 0.45f * of(Settings.SunDepth), warm = Mathf.Clamp01((of(Settings.SunsetColor) - 0.35f) * 1.6f);
             float beams = of(Settings.RaysOn) > 0.5f && of(Settings.SeaOn) > 0.5f ? of(Settings.GodRays) * Settings.NormalBeams * (night ? 0.3f : 1) * (1 - 0.8f * rough) : 0.35f, net = of(Settings.CausticsOn) > 0.5f ? of(Settings.Caustics) : 0.4f, glow = of(Settings.GlowOn) > 0.5f ? Mathf.Sqrt(of(Settings.Glow)) : 0.5f, halo = 1 + 0.4f * (of(Settings.Bloom) - 1);
             for (int j = 0; j < H; j++) for (int i = 0; i < W; i++)

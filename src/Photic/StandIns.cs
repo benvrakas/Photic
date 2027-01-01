@@ -118,7 +118,7 @@ namespace Photic
             _asked = 0; for (int i = 0; i < _kinds.Length; i++) if (_kinds[i].State == 1) { if (Known(_kinds[i])) _next = 0; else _asked++; }
             foreach (int i in _now.Ask) { if (_asked >= 3) return; var k = _kinds[i]; if (k.State != 0) continue; k.Asked = UWE.PrefabDatabase.GetPrefabAsync(FarObjects.KindOf(i)); k.State = 1; _asked++; }
         }
-        // TRIAL(T-121): decided by "air-inside:gun". What has such a shell is a room. The game loads the outer walls first (level 3, which has no stand-ins) and the rooms last; as stand-ins the rooms stood there alone, lit by the sun, and one saw into the base from outside. So rooms get none, nor does what stands in them.
+        // What has such a shell is a room. The game loads the outer walls first (level 3, which has no stand-ins) and the rooms last; as stand-ins the rooms stood there alone, lit by the sun, and one saw into the base from outside. So rooms get none, nor does what stands in them.
         // Rooms of the aliens hold shells on this layer that only tell the game what hides what; its camera never draws them. As stand-ins they were drawn, and their shader's colour is a distance over a number that can be 0:
         // endless brightness, which the bloom spread to a big white patch (KI-81).
         private static readonly int Occluder = LayerMask.NameToLayer("Occluder");
@@ -134,7 +134,7 @@ namespace Photic
             foreach (var r in o.GetComponentsInChildren<MeshRenderer>(true))
             {
                 if (r.gameObject.layer == Occluder) { var shell = r.GetComponent<MeshFilter>(); if (shell == null || shell.sharedMesh == null) continue; var to = home * r.transform.localToWorldMatrix; var wide = shell.sharedMesh.bounds; for (int c = 0; c < 8; c++) { var p = to.MultiplyPoint3x4(wide.center + Vector3.Scale(wide.extents, new Vector3((c & 1) * 2 - 1, (c >> 1 & 1) * 2 - 1, (c >> 2) * 2 - 1))); if (!k.Room) { k.Room = true; k.Shell = new Bounds(p, Vector3.zero); } else k.Shell.Encapsulate(p); } continue; }
-                if (skip.Contains(r) || !r.enabled) continue; bool on = true; for (var t = r.transform; t != null && t != o.transform; t = t.parent) on &= t.gameObject.activeSelf; var f = r.GetComponent<MeshFilter>(); if (!on || f == null || f.sharedMesh == null) continue;
+                if (skip.Contains(r) || !r.enabled || FishSchools.Is(r)) continue; /* without its script all fish of a school lie on top of each other, in one still lump */ bool on = true; for (var t = r.transform; t != null && t != o.transform; t = t.parent) on &= t.gameObject.activeSelf; var f = r.GetComponent<MeshFilter>(); if (!on || f == null || f.sharedMesh == null) continue;
                 var skins = r.sharedMaterials; bool solid = skins.Length > 0; foreach (var m in skins) solid &= m != null && RayMaterials.IsSolid(m); if (!solid) continue; bool alive = Replaced.IsAlive(r); foreach (var m in skins) { Replaced.Found(m, alive); RawShine.Found(m); TextureSharpness.Found(m); GlowLevels.Found(m); }
                 var at = home * r.transform.localToWorldMatrix; parts.Add(new Part { Mesh = f.sharedMesh, Skins = skins, At = at }); var b = f.sharedMesh.bounds; var here = new Bounds(at.MultiplyPoint3x4(b.center), Vector3.Scale(b.size, at.lossyScale)); if (parts.Count == 1) all = here; else all.Encapsulate(here);
             }

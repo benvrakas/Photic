@@ -12,7 +12,12 @@ Two Between(Texture2DArray moves, float2 uv, float age, bool round)
     float at = age * _FlSet.w * _FlSet.z; if (!round) at = min(at, _FlSet.z - 1.001); float n = floor(at); Two o; o.t = at - n; float2 wrap = float2(fmod(n, _FlSet.z), fmod(n + 1, _FlSet.z)) + _FlSet.y;
     o.move = (moves.SampleLevel(linearClampSampler, float3(uv, wrap.x), 0).rg * 2 - 1) * _FlMore.x; o.a = float3(uv - o.move * o.t, wrap.x); o.b = float3(uv + o.move * (1 - o.t), wrap.y); return o;
 }
-float4 Series(Texture2DArray t, Two w, float2 dx, float2 dy) { return lerp(t.SampleGrad(linearClampSampler, w.a, dx, dy), t.SampleGrad(linearClampSampler, w.b, dx, dy), w.t); }
+// The size of picture is the same for both frames, so it is reckoned once: SampleGrad would do it for each of them, at a quarter of the speed.
+float4 Series(Texture2DArray t, Two w, float2 dx, float2 dy)
+{
+    [branch] if (_FlBefore <= 0) { float2 size; float n; t.GetDimensions(size.x, size.y, n); float lod = 0.5 * log2(max(max(dot(dx * size, dx * size), dot(dy * size, dy * size)), 1e-8)); return lerp(t.SampleLevel(linearClampSampler, w.a, lod), t.SampleLevel(linearClampSampler, w.b, lod), w.t); }
+    return lerp(t.SampleGrad(linearClampSampler, w.a, dx, dy), t.SampleGrad(linearClampSampler, w.b, dx, dy), w.t);
+}
 
 // The card's own right and up in the world, however it is turned, stretched or mirrored.
 void Sides(V i, float2 uv, float2 dx, float2 dy, out float3 right, out float3 up, out float3 near)
@@ -30,7 +35,7 @@ float3 SixWay(float3 at, float3 p, float3 a, float3 b, float3 right, float3 up, 
     if (!wet)
     {
         light += _FxSky.rgb * lerp(0.35, 1, here.a) * lerp(all, SIDE(float3(0, 1, 0)), 0.6);
-        for (int k = 0; k < 16; k++) { float3 d = _FxFire[k].xyz - at; float dd = dot(d, d), r = _FxFire[k].w * _FxFire[k].w; d /= sqrt(max(dd, 1e-4)); light += _FxFireColor[k].rgb * (r / (r + dd)) * SIDE(d); }
+        for (int k = 0; k < 16; k++) { if (_FlBefore <= 0 && _FxFireColor[k].r <= 0) break; float3 d = _FxFire[k].xyz - at; float dd = dot(d, d), r = _FxFire[k].w * _FxFire[k].w; d /= sqrt(max(dd, 1e-4)); light += _FxFireColor[k].rgb * (r / (r + dd)) * SIDE(d); }
     }
     return Taken(light, raise);
 }
@@ -39,7 +44,7 @@ float3 White(float3 at, float3 p, float3 n)
 {
     if (at.y < _FxSunFade.w) return LightOn(at, p, n * 0.9, 0, 1, 1); float3 q = p; q.y -= at.y - (_FxSunFade.w - 0.4); float share = SunInAir(p), up = at.y - _FxSunFade.w, to = dot(p / max(length(p), 1e-3), -_FxSunDir.xyz);
     float3 light = _FxSunColor.rgb * share * (saturate(dot(n, -_FxSunDir.xyz) * 0.6 + 0.3) * 0.75 + 0.35 * pow(saturate(to), 6)) + _FxSky.rgb * lerp(0.35, 1, share) * (0.75 + 0.25 * n.y) + InGrid(q).rgb * saturate(1 - up / 8);
-    for (int k = 0; k < 16; k++) { float3 d = _FxFire[k].xyz - at; float dd = dot(d, d), r = _FxFire[k].w * _FxFire[k].w; light += _FxFireColor[k].rgb * (r / (r + dd)) * (0.5 + 0.5 * dot(n, d) / sqrt(max(dd, 1e-4))); }
+    for (int k = 0; k < 16; k++) { if (_FlBefore <= 0 && _FxFireColor[k].r <= 0) break; float3 d = _FxFire[k].xyz - at; float dd = dot(d, d), r = _FxFire[k].w * _FxFire[k].w; light += _FxFireColor[k].rgb * (r / (r + dd)) * (0.5 + 0.5 * dot(n, d) / sqrt(max(dd, 1e-4))); }
     return light * _FxOn.y;
 }
 // Colour of glowing gas from red to pale yellow.
@@ -53,6 +58,7 @@ Out Made(V i, float4 tint)
 {
     float2 uv = i.uv * _FlTiles.xy, dx = ddx(uv), dy = ddy(uv), own = i.own.xy; uv = frac(uv); float age = i.own.z; if (own.x > 0.5) { uv.x = 1 - uv.x; dx.x = -dx.x; dy.x = -dy.x; } // half of them mirrored
     float3 p = i.at - _WorldSpaceCameraPos, through = 1, right, up, near; Sides(i, uv, dx, dy, right, up, near); float far = length(p), fade = saturate(tint.a) * saturate((i.screen.z - 0.12) * 4); float size1 = max(i.own.w, 0.05); { float2 e = min(uv, 1 - uv); fade *= smoothstep(0, 0.09, min(e.x, e.y)) * saturate((LinearEyeDepth(tex2Dlod(_CameraDepthTexture, float4(i.screen.xy / i.screen.w, 0, 0)).r) - i.screen.z) / (0.22 * size1)); } float4 c = 0; float2 bend = 0;
+    [branch] if (_FlBefore <= 0 && fade < 0.0004) return (Out)0; // nothing of it can be seen
     if (_FlSet.x > 5.5) return Bit(i, tint, uv, dx, dy, fade, p, right, up);
     if (_FlSet.x < 1.5)
     {
@@ -75,7 +81,7 @@ Out Made(V i, float4 tint)
     {
         // Burning gas shines by itself, whitest where it is hottest. A ball of it (_FlMore.y: how much soot) has cooled outside to a dark crust, and the fire shows in the folds, where little light from the front gets in.
         Two w = Between(_FlSoftMove, uv, age + _FlMore.w * own.y * 7, _FlMore.w > 0); float cover = Series(_FlSoft, w, dx, dy).a; float4 b = Series(_FlSoftMore, w, dx, dy); float soot = _FlMore.y, heat = saturate(b.a * lerp(1, 1.7 - 1.75 * b.y, saturate(soot * 1.2)));
-        float3 glow = tint.rgb * float3(1, lerp(0.30, 0.85, heat), lerp(0.04, 0.55, heat * heat)) * (heat * heat * lerp(1.6, 1, soot)); float shine = saturate(heat * 0.9);
+        float3 glow = tint.rgb * float3(1, lerp(0.30, 0.85, heat), lerp(0.04, 0.55, heat * heat)) * (heat * heat * lerp(1.6, 1, soot) * max(1, _FlMore.z)); float shine = saturate(heat * 0.9);
         c.a = saturate((shine + cover * soot * (1 - shine)) * fade * _FlStrong.y * _FlMore.z); c.rgb = glow + LightOn(i.at, p, 0, 0.5, 1, 1) * 0.05;
         clip(c.a - 0.0015); if (_FxOn.x > 0) c.rgb = BehindWater(c.rgb, i.at, p, through); return Lay(c, 0, i.screen.z);
     }

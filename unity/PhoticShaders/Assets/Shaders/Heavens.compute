@@ -10,6 +10,7 @@
 #pragma kernel Dome
 #pragma kernel Shadow
 #pragma kernel Sums
+#pragma kernel Bank
 #include "Heavens.hlsl"
 RWTexture2D<float4> _Out; RWTexture2D<float> _OutOne; RWTexture3D<float4> _OutDeep; RWStructuredBuffer<float4> _OutSums;
 float4 _OutSize;                             // of the picture being made
@@ -185,14 +186,14 @@ void Blend(uint3 id : SV_DispatchThreadID)
 
 // ---- The whole sky as a round picture ----
 // The same layout as the game's own: the middle is straight up, and the horizon a circle. A part of it is made each frame.
-float4 _DomePart;                            // corner of the part, share of the new; TRIAL(T-134) w = 1: clouds as before, 4 pieces of shade and no frayed edges
+float4 _DomePart;                            // corner of the part, share of the new
 Texture2D<float4> _DomeOld;
 [numthreads(8, 8, 1)]
 void Dome(uint3 id : SV_DispatchThreadID)
 {
     uint2 at = id.xy + (uint2)_DomePart.xy; float2 p = ((at + 0.5) / _OutSize.xy - 0.5) / 0.454546; float r2 = dot(p, p); if (r2 > 1.44) { _Out[at] = 0; return; } if (r2 > 0.9995) { p *= sqrt(0.9995 / r2); r2 = 0.9995; }
     float y = (1 - r2) / (1 + r2), first; float3 d = float3(p.x * (1 + y), y, p.y * (1 + y)), c = SkyAt(d); float4 globe = Planet(d, 0.004); c += LightLeft(_SkyAir.w, y) * globe.rgb;
-    float4 cloud = Clouds(_Eye.xyz, d, Grain(at), 32, _DomePart.w > 0 ? 4 : Shades, _DomePart.w <= 0, first); c = c * cloud.a + cloud.rgb; if (any(isnan(c)) || any(isinf(c))) c = 0;
+    float4 cloud = Clouds(_Eye.xyz, d, Grain(at), 32, Shades, true, first); c = c * cloud.a + cloud.rgb; if (any(isnan(c)) || any(isinf(c))) c = 0;
     _Out[at] = float4(lerp(_DomeOld[at].rgb, c, _DomePart.z), 1);
 }
 
@@ -213,4 +214,56 @@ void Sums(uint3 id : SV_DispatchThreadID)
     float3 all = 0, low = 0; float n = 0; const int m = 128; for (int i = 0; i < m; i++) { float y = (i + 0.5) / m, a = i * 2.39996323, s = sqrt(1 - y * y); float2 uv = float2(cos(a), sin(a)) * s / (1 + y) * 0.454546 + 0.5; all += _DomeOld.SampleLevel(sky_linear_clamp_sampler, uv, 0).rgb * 2 * y / m; }
     for (int j = 0; j < 32; j++) { float a = j * SKYPI / 16; low += SkyAt(normalize(float3(cos(a), 0.03, sin(a)))) / 32; }
     _OutSums[0] = float4(all, 1); _OutSums[1] = float4(low, 1); _OutSums[2] = CloudShade(_Eye.xyz * 1000); _OutSums[3] = float4(LightLeft(_SkyAir.w, _SkySun.y), 1);
+}
+
+// ---- The bank of cloud around an island ---- (IslandCloud.cs; shown by BankBefore in Air.hlsl)
+// TRIAL(T-125): a cloud like those in the sky, only that it lies on the sea. Seen from the eye it is painted once onto a map by direction (angle to the side, angle up), a part in each frame, so it costs the same however large it stands in the picture.
+float4 _BankAt, _BankShape, _BankEye, _BankView, _BankPart; // middle on the sea (x, height of the sea, z), loss per metre; half width, height, how much of it there is, how far it has drifted; the eye, metres around it that stay clear (ground is loaded a little farther than that, so rock comes out of the cloud and never out of an empty sky); way to the middle (x, z), half its width, lowest angle; highest angle, corner of this part, 1 / height of the map
+float4 _BankSize, _BankSky, _AirHaze; RWTexture2D<float2> _OutWay;  // size of the map of one island, corner in the picture; light of a closed cover of cloud, w = how closed it is; loss per metre of the haze; from where to where along the view the cloud is
+// How thick it is. x: metres from its middle on the sea.
+float BankThick(float3 x, bool fine)
+{
+    float h = x.y / _BankShape.y, r = length(x.xz) / _BankShape.x; if (h < 0 || h >= 1 || r >= 1.5) return 0;
+    float2 eye = x.xz + _BankAt.xz - _BankEye.xz; float there = _BankShape.z * smoothstep(0.78, 1.22, length(eye) / _BankEye.w); if (there <= 0.01) return 0;
+    float3 at = float3(x.x + _BankAt.x + _BankShape.w * 0.765, x.y, x.z + _BankAt.z + _BankShape.w * 0.644) / 1000;
+    float lumps = _CloudShape.SampleLevel(sky_linear_repeat_sampler, float3(at.xz / 1.7, 0.37), 0).g - 0.5;
+    // A thin layer on the water goes on around it, so that it has no edge there.
+    float low = 0.14 * there * exp(-x.y * x.y / 150) * (1 - smoothstep(0.7, 1.45, r + lumps * 0.5));
+    // A low dome, heaped up from round heads of cloud: how far inside a place lies decides how much of their shape is filled.
+    float e = sqrt(r * r * (1 + 0.5 * h) + h * h) + lumps * (lumps > 0 ? 0.1 : 0.4), /* lumps may only bulge out, or land stood in front of an open sky */ deep = 1.22 * (there - saturate((e - 0.38) / 0.76)); if (deep <= 0) return low;
+    float3 q = at / 0.95, q2 = float3(q.x * 0.8 - q.z * 0.6, q.y * 1.1, q.x * 0.6 + q.z * 0.8) * 1.7 + 0.31;
+    float d = saturate((_CloudShape.SampleLevel(sky_linear_repeat_sampler, q, 0).r * 0.72 + _CloudShape.SampleLevel(sky_linear_repeat_sampler, q2, 0).r * 0.4 + deep - 1) * 2.6); if (d <= 0) return low;
+    if (fine)
+    {
+        float3 k = q * 5.3 + float3(0, -_BankShape.w * 0.0004, 0); float f = _CloudFine.SampleLevel(sky_linear_repeat_sampler, k, 0).r * 0.6 + _CloudFine.SampleLevel(sky_linear_repeat_sampler, k.zxy * 2.9 + 0.4, 0).r * 0.4;
+        d = saturate(d - f * 0.75 * (1 - d)) * 1.4;
+    }
+    return max(d, low);
+}
+[numthreads(8, 8, 1)]
+void Bank(uint3 id : SV_DispatchThreadID)
+{
+    uint2 at = id.xy + (uint2)_BankPart.yz; if (any(at >= (uint2)_BankSize.xy)) return; float2 uv = (at + 0.5) / _BankSize.xy; float side = (uv.x * 2 - 1) * _BankView.z, high = lerp(_BankView.w, _BankPart.x, uv.y), cs, sn, cu, su; sincos(side, sn, cs); sincos(high, su, cu);
+    float2 n = _BankView.xy; float3 d = float3((n.x * cs - n.y * sn) * cu, su, (n.y * cs + n.x * sn) * cu); float3 eye = _BankEye.xyz - _BankAt.xyz; float most = _BankShape.x * 1.5;
+    // The way through the round block that holds it.
+    float b = dot(eye.xz, d.xz) / (cu * cu), c = (dot(eye.xz, eye.xz) - most * most) / (cu * cu), root = b * b - c, from = 0, to = 0; if (root > 0) { root = sqrt(root); from = max(0, -b - root); to = max(0, -b + root); }
+    if (abs(su) > 1e-4) { float t0 = -eye.y / su, t1 = (_BankShape.y - eye.y) / su; from = max(from, min(t0, t1)); to = min(to, max(t0, t1)); }
+    from = max(from, _BankEye.w * 0.78); const int steps = 60; float dt = max(to - from, 0) / steps, left = 1, sumW = 0, sumT = 0, sumTT = 0; float3 light = 0;
+    if (dt > 0)
+    {
+        float3 sun = _SkySun.xyz, moon = _SkyMoon.xyz, above = 0; float ds = dot(d, sun), dm = dot(d, moon); bool night = _SkySunPower.a < 0.5; float3 way = night ? moon : sun; way = normalize(float3(way.x, max(way.y, 0.02), way.z));
+        [unroll] for (int a = 0; a < 4; a++) above += SkyAt(normalize(float3(a == 0 ? 1 : a == 1 ? -1 : 0, 0.75, a == 2 ? 1 : a == 3 ? -1 : 0))) * 0.25; above = lerp(above, _BankSky.rgb, _BankSky.a);
+        float3 below = SkyHaze(d) * 0.3 + above * 0.2, s0, m0; [unroll] for (int o = 0; o < 3; o++) { float g = pow(0.5, o); s0[o] = lerp(Hg(-0.2 * g, ds), Hg(0.8 * g, ds), 0.65); m0[o] = lerp(Hg(-0.2 * g, dm), Hg(0.8 * g, dm), 0.65); }
+        float3 lamp = night ? LightLeft(0.05, moon.y) * _SkyMoonPower.rgb : LightLeft(0.05, sun.y) * _SkySunPower.rgb;
+        [loop] for (int i = 0; i < steps && left > 0.004; i++)
+        {
+            float t = from + (i + 0.5) * dt; float3 x = eye + d * t; float thick = BankThick(x, true); if (thick <= 0) continue;
+            float deep = 0, last = 0; [loop] for (int j = 0; j < 5; j++) { float s = 14 * pow(2.1, j), mid = (last + s) * 0.5; deep += BankThick(x + way * mid, j < 2) * (s - last); last = s; }
+            deep *= _BankAt.w; float up = saturate(x.y / _BankShape.y); float3 part = float3(1.25, 0.8, 0.5) * exp(-deep * float3(1, 0.32, 0.09));
+            float3 power = Vivid(lamp * (dot(night ? m0 : s0, part) + 0.032 * exp(-deep * 0.012))) * (CloudShade(x + _BankAt.xyz) * (1 - _BankSky.a)); float crust = 1 - 0.55 * exp(-thick * _BankAt.w * 120);
+            float3 got = power * crust + lerp(below, above, up * 0.75 + 0.25) * (_CloudLook.y * lerp(0.55, 1, up)); float gone = exp(-thick * _BankAt.w * dt), took = left * (1 - gone); light += got * took; sumW += took; sumT += t * took; sumTT += t * t * took; left *= gone;
+        }
+    }
+    float2 ways = float2(from, max(to, from + 1)); if (sumW > 1e-4) { float t = sumT / sumW, wide = max(1.6 * sqrt(max(sumTT / sumW - t * t, 0)), 12), clear = exp(-_AirHaze.x * t); ways = float2(t - wide, t + wide); left = left < 0.012 ? 0 : left; light = light * _CloudLook.x * clear + SkyHaze(d) * ((1 - clear) * (1 - left)); }
+    float4 o4 = float4(light, left); if (any(isnan(o4)) || any(isinf(o4))) o4 = float4(0, 0, 0, 1); uint2 to2 = at + (uint2)_BankSize.zw; _Out[to2] = o4; _OutWay[to2] = ways;
 }

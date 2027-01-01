@@ -24,7 +24,12 @@ Shader "Hidden/Photic/Sea"
     // Bases and vehicles keep the sea out: the game draws how far their hulls are away, seen from above (WaterClipProxy).
     sampler2D _ClipTexture; float4x4 _WorldToClipMatrix;
     float _SeaInset; // seen from a dry room, the sea ends this many metres further out: the hull the game knows leaves out the gap between the two panes of a window
-    float Hull(float3 world) { float4 p = mul(_WorldToClipMatrix, float4(world, 1)); float2 c = tex2Dlod(_ClipTexture, float4(p.xy / p.w, 0, 0)).xy; return c.x + 10 + c.y * 1000; }
+    sampler3D _SeaCabinField; float4x4 _SeaCabin; float4 _SeaCabinLow, _SeaCabinPer; // the hull of the vehicle one sits in, itself: the map has half a metre between its points. w = 1: there is one
+    float4 _PoolHole[16]; int _PoolHoles; // moonpools and flooded rooms with a surface of their own (Pools.cs): middle; the ways to two sides, over their length squared
+    float Hull(float3 world) { for (int k = 0; k < _PoolHoles; k++) { float2 o = world.xz - _PoolHole[2 * k].xy; float4 w = _PoolHole[2 * k + 1]; if (max(abs(dot(o, w.xy)), abs(dot(o, w.zw))) < 1) return -1000; } float4 p = mul(_WorldToClipMatrix, float4(world, 1)); float2 c = tex2Dlod(_ClipTexture, float4(p.xy / p.w, 0, 0)).xy; float d = c.x + 10 + c.y * 1000;
+        [branch] if (_SeaCabinLow.w > 0) { float3 q = (mul(_SeaCabin, float4(world, 1)).xyz - _SeaCabinLow.xyz) * _SeaCabinPer.xyz; if (all(q == saturate(q))) d = min(d, (tex3Dlod(_SeaCabinField, float4(q, 0)).a * 2 - 1) * 5); } return d; }
+    // Seen from inside the cabin, is the vehicle's own wall behind this point of the sea? Then the point is in the cabin too: the wall one sees bulges out further than the shape the game knows. z: how far the point is, behind: how far what is drawn there.
+    bool Walled(float3 world, float hull, float z, float behind) { [branch] if (_SeaCabinLow.w <= 0 || hull > 0.4) return false; return Hull(_WorldSpaceCameraPos + (world - _WorldSpaceCameraPos) * (behind / z)) < 0.4 && Hull(_WorldSpaceCameraPos) < 0; }
     ENDCG
     SubShader
     {
@@ -183,7 +188,7 @@ Shader "Hidden/Photic/Sea"
             {
                 // Waves behind waves: the patches come in any order, so most hidden water would be worked out in full and then painted over.
                 if (_SeaFirst > 0) { float4 near = _SeaPlaced.GatherRed(linearClampSampler, i.screen.xy / i.screen.w); if (all(near > 0) && i.screen.z > max(max(near.x, near.y), max(near.z, near.w)) * 1.05 + 0.5) discard; }
-                float hull = Hull(i.world); clip(hull - _SeaInset); float4 level = 0; // the water at the horizon, and how much of it this point shows
+                float hull = Hull(i.world); clip(hull - _SeaInset); if (Walled(i.world, hull, i.screen.z, Eye(i.screen.xy / i.screen.w))) discard; float4 level = 0; // the water at the horizon, and how much of it this point shows
                 float3 eye = _WorldSpaceCameraPos - i.world; float far = length(eye); eye /= far;
                 SeaSkin s = SeaAt(i.still); float shade = min(CloudShade(i.world) / max(_SkyShare, 0.1), 4); float3 n = s.normal, sunAt = -_UweFogWsLightDirection, sun = _UweFogLightColor.rgb * (shade * SunOver(i.world, sunAt, i.screen.xy / i.screen.w * _ScreenParams.xy));
                 bool above = _WorldSpaceCameraPos.y > _SeaMore.x + _SeaMore.y && dot(eye, n) > -0.2 || eye.y > 0;
@@ -202,7 +207,7 @@ Shader "Hidden/Photic/Sea"
                     [branch] if (_SeaPicture > 0) mirror = FromPicture(i.world, r, false);
                     float3 seen = AirMirror(Sky(r, sigma), i.world - _WorldSpaceCameraPos, r, 1e6, 1);
                     // A thing mirrored far away stands in the picture right above the water, so its distance is there too.
-                    if (_AirHaze.z + _AirRain.x + _AirBankSize.w > 0 && _AirOn.x > 0 && mirror.a < 1)
+                    if (_AirHaze.z + _AirRain.x + _AirBankSize.y + _AirBankSize.w > 0 && _AirOn.x > 0 && mirror.a < 1)
                     {
                         float3 from = i.world - _WorldSpaceCameraPos; float len = min(Eye(saturate(On(_WorldSpaceCameraPos + r * 5000))) - z, 2000);
                         mirror = lerp(mirror, float4(0, 0, 0, 1), LandEnds(from + r * max(len, 0))); mirror.rgb = AirMirror(mirror.rgb, from, r, len, 1 - mirror.a); // land that has melted into the sky stood there as a dark mirror image
@@ -210,10 +215,10 @@ Shader "Hidden/Photic/Sea"
                     seen = mirror.rgb + mirror.a * seen;
                     // What lies below, shifted by the waves. Only by them: what a flat sea would shift as well is left out, because it lies outside the picture too often.
                     // Never something that stands in front of the water.
-                    float deep = clamp(behind - z, 0, 6); float2 to = uv + (On(i.world + refract(-eye, n, 1 / kDense) * deep) - On(i.world + refract(-eye, float3(0, 1, 0), 1 / kDense) * deep)) * 0.7;
+                    float deep = clamp(behind - z, 0, 6); float2 to = uv + (On(i.world + refract(-eye, n, 1 / kAbove) * deep) - On(i.world + refract(-eye, float3(0, 1, 0), 1 / kAbove) * deep)) * 0.7;
                     to = lerp(uv, to, saturate(min(min(to.x, 1 - to.x), min(to.y, 1 - to.y)) * 20)); float2 use_ = Eye(to) < z ? uv : to;
                     float3 below = tex2Dlod(_RefractionTexture, float4(use_, 0, 0)).rgb; float shown = 0;
-                    if (_SeaTrue.x > 0 && far < 200) { float3 plain = below; below = Bent(i.world, refract(-eye, n, 1 / kDense), z, -eye * (far * min(max(Eye(use_), z) / z, 1e3)), use_, below, shown); below = lerp(below, plain, smoothstep(130, 200, far)); } // farther out nobody can tell
+                    if (_SeaTrue.x > 0 && far < 200) { float3 plain = below; below = Bent(i.world, refract(-eye, n, 1 / kAbove), z, -eye * (far * min(max(Eye(use_), z) / z, 1e3)), use_, below, shown); below = lerp(below, plain, smoothstep(130, 200, far)); } // farther out nobody can tell
                     below *= lerp(1, clamp(shade, 0.35, 1.6), 0.6); // the shadow of a cloud on the water
                     // Bubbles just below the surface throw the light back before the water has taken more than its red.
                     [branch] if (_OwnFoam == 1 && s.bubbles > 0.01) { float milk = 1 - exp(-1.1 * _FoamSet.z * _SeaMore.w * s.bubbles); below = lerp(below, (sun * (0.4 * saturate(sunAt.y)) + Sky(float3(0, 1, 0), 1e3) * 0.6) * float3(0.30, 0.62, 0.60), milk * 0.7); }
@@ -231,9 +236,9 @@ Shader "Hidden/Photic/Sea"
                     n = -n; float nv = dot(n, eye); if (nv < 0.02) { n = normalize(n + eye * (0.02 - nv)); nv = 0.02; }
                     float3 r = reflect(-eye, n); r.y = -abs(r.y); r = normalize(r);
                     // From water into air: past 48.6 degrees nothing gets out. Unseen small waves make that edge soft.
-                    float sin2 = kDense * kDense * (1 - nv * nv), soft = 0.02 + 3 * sqrt(rough), cosT = sqrt(max(1 - sin2, 0));
-                    float rs = (kDense * nv - cosT) / (kDense * nv + cosT), rp = (nv - kDense * cosT) / (nv + kDense * cosT), fresnel = lerp(saturate(0.5 * (rs * rs + rp * rp)), 1, smoothstep(1 - soft, 1 + soft, sin2));
-                    float3 t = sin2 < 0.999 ? refract(-eye, n, kDense) : normalize(float3(-eye.x, 0.02, -eye.z)); t.y = max(t.y, 0.01); t = normalize(t);
+                    float sin2 = kBelow * kBelow * (1 - nv * nv), soft = 0.02 + 3 * sqrt(rough), cosT = sqrt(max(1 - sin2, 0));
+                    float rs = (kBelow * nv - cosT) / (kBelow * nv + cosT), rp = (nv - kBelow * cosT) / (nv + kBelow * cosT), fresnel = lerp(saturate(0.5 * (rs * rs + rp * rp)), 1, smoothstep(1 - soft, 1 + soft, sin2));
+                    float3 t = sin2 < 0.999 ? refract(-eye, n, kBelow) : normalize(float3(-eye.x, 0.02, -eye.z)); t.y = max(t.y, 0.01); t = normalize(t);
                     // The traced picture holds whichever of the two is the stronger here.
                     bool mirrored = fresnel > 0.5; float4 inside = mirrored ? mirror : float4(0, 0, 0, 1), outside = mirrored ? float4(0, 0, 0, 1) : mirror;
                     if (_SeaTrue.y > 0 && _SeaMirrorUse.x > 0) { inside = mirror; outside = Traced(i.world, 1); } // or both have a ray of their own
@@ -255,7 +260,8 @@ Shader "Hidden/Photic/Sea"
                         float close = smoothstep(3, 1, _SeaMore.x + _SeaMore.y - _WorldSpaceCameraPos.y); // below the wave, not below the still sea
                         [branch] if (close > 0) { float3 l6, t6, a6, l7, t7, a7; Even(r * far, l6, t6, a6); Even(r * 5000, l7, t7, a7); a7 = max(a7 - a6, 0) * close; beams = a7 / max(t6, 0.03); level.rgb += a7; }
                     }
-                    c = lerp((outside.rgb + outside.a * sky) * _UnderWaterSkyBrightness, inside.rgb + inside.a * open + beams, fresnel);
+                    c = lerp((outside.rgb + outside.a * sky) * _UnderWaterSkyBrightness, max(lerp(open, inside.rgb + inside.a * open + beams, _PhoticMirrored), 0), fresnel);
+                    [branch] if (_SeaLook.w > 0) { float3 l8 = 0, t8, a8; if (_SeaLook.w == 6) Even(-eye * far, l8, t8, a8); alone = _SeaLook.w == 1 ? inside.a * open * fresnel : _SeaLook.w == 2 ? (outside.rgb + outside.a * sky) * (_UnderWaterSkyBrightness * (1 - fresnel)) : _SeaLook.w == 3 ? inside.rgb * fresnel : _SeaLook.w == 4 ? level.rgb * level.a : _SeaLook.w == 5 ? fresnel : l8; }
                 }
 
                 // Foam: where waves have folded over, and where the water touches something.
@@ -304,7 +310,7 @@ Shader "Hidden/Photic/Sea"
             sampler2D _CameraDepthTexture;
             float4 Frag(V i) : SV_Target
             {
-                clip(Hull(i.world) - _SeaInset); clip(LinearEyeDepth(tex2Dlod(_CameraDepthTexture, float4(i.screen.xy / i.screen.w, 0, 0)).r) - i.screen.z);
+                float hull = Hull(i.world), behind = LinearEyeDepth(tex2Dlod(_CameraDepthTexture, float4(i.screen.xy / i.screen.w, 0, 0)).r); clip(hull - _SeaInset); clip(behind - i.screen.z); if (Walled(i.world, hull, i.screen.z, behind)) discard;
                 return float4(i.screen.z, SeaAt(i.still).normal);
             }
             ENDCG

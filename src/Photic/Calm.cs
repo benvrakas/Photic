@@ -41,7 +41,8 @@ namespace Photic
             bool Met(int k) { var c = _hits[k].collider; return c != null && !Roofs.Moves(c); }
             for (int j = 0; j < n; j++)
             {
-                int i = _asked[j], k = j * PerCell; byte now = 0; if (Met(k)) { now = 1; if (!Met(k + 1)) now |= 8; } if (Met(k + 2) || Met(k + 3)) now |= 2; if (Met(k + 4) || Met(k + 5)) now |= 4;
+                int i = _asked[j], k = j * PerCell; byte now = 0; bool over = Met(k + 1); if (over || Met(k)) { now = 1; if (!over) now |= 8; } // the ceiling alone counts too: the top of a mountain may have no collision shape yet, and a ray from above goes through the ceiling's back
+                if (Met(k + 2) || Met(k + 3)) now |= 2; if (Met(k + 4) || Met(k + 5)) now |= 4;
                 if (now != _is[i] || _now[i] < 0) { _covered += (now & 1) - (_is[i] & 1); _is[i] = now; _news = true; }
             }
             if (_news && Time.frameCount % 12 == 0) { _news = false; Spread(corner); _moving = true; }

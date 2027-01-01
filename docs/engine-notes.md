@@ -138,6 +138,8 @@ Things that took effort to find out. Read this before touching the plugin, the s
 | `sky` | Our sky next to the game's in 15 views, with cost, and whether the game's comes back when it should. `sky:noon,dusk` does only those; `sky:clouds` checks that a cloud does not count as night, `weather` shows a storm building up and `lightning` a flash |
 | `compare` | One setting at two values in the same view: `compare:key,from,to,view,view-night` |
 | `fade-in` | Do new things dissolve in over the time set with Fade-In Time |
+| `clear-water` | Clearer water around the player at several sizes, the hardest edge too, below and above the surface, and the presets before and now. `clear-water:mirror`: sunbeams mirrored by the surface, ours and the game's. `clear-water:window`: the surface of the shallows from below, bent as in reality, less, and the game's |
+| `gas` | Gas of Gasopods: our cloud and the game's by day, at night and from the inside, whether it ends when it stops hurting, cost with up to six. `silt:burst` does the same for sand thrown up by animals |
 | `biome-crossing` | Swims across five biome borders; fails when colours turn back |
 | `view-distance` | View distance slider and full map terrain: pictures, frame time, memory |
 | `scenes` | Standard pictures in many biomes and a base room with a window, lights on and off, day and night |

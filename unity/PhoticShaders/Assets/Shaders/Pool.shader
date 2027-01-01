@@ -6,7 +6,7 @@ Shader "Hidden/Photic/Pool"
     #pragma target 5.0
     #include "UnityCG.cginc"
     #include "Sea.hlsl"
-    Texture2D _PoolBehind, _CameraDepthTexture; SamplerState poolLinearClampSampler; float4 _PoolUse; // x: 1 = the mirror image is traced
+    Texture2D _PoolBehind, _CameraDepthTexture; SamplerState poolLinearClampSampler; float _PoolBody; float4 _PoolUse; // body: 1 = shallow water of a flooded room, which must still look like water; // x: 1 = the mirror image is traced
     float Eye(float2 uv) { return LinearEyeDepth(_CameraDepthTexture.SampleLevel(poolLinearClampSampler, uv, 0).r); }
     // Rings of what comes up or dives, when the map of wakes lies on this water, and the small ripples of its own.
     float2 Slope(float2 at, float far) { float2 s = StillSlope(at, far); [branch] if (_PoolUse.y > 0) s += WakeSlope(at); return s; }
@@ -38,7 +38,9 @@ Shader "Hidden/Photic/Pool"
                 bool above = view.y < 0; float2 s = Slope(i.world.xz, far); float3 n = normalize(float3(-s.x, 1, -s.y)); if (!above) n = -n; float nv = max(-dot(n, view), 0.02); float3 straight = _PoolBehind.SampleLevel(poolLinearClampSampler, uv, 0).rgb, r = reflect(view, n);
                 if (above)
                 {
-                    float4 seen = Meets(i.world, refract(view, n, 1 / 1.33), 40); float f = 0.02 + 0.98 * pow(1 - nv, 5); float3 c = lerp(straight, seen.rgb, seen.a) * (1 - f);
+                    float4 seen = Meets(i.world, refract(view, n, 1 / 1.33), 40); float f = 0.02 + 0.98 * pow(1 - nv, 5); float3 c = lerp(straight, seen.rgb, seen.a);
+                    // Two metres of really clear water can hardly be seen. The tint is made of the light that is there.
+                    float way = clamp(Eye(uv) - i.screen.z, 0, 12) * _PoolBody; c = (c * exp(-way * float3(0.30, 0.07, 0.05)) + dot(c, float3(0.2126, 0.7152, 0.0722)) * float3(0.16, 0.62, 0.72) * (1 - exp(-way * 0.45))) * (1 - f);
                     [branch] if (_PoolUse.x <= 0) { float4 m = Meets(i.world, r, 25); c += lerp(straight, m.rgb, m.a) * f; } return float4(c, 1);
                 }
                 float sin2 = 1.33 * 1.33 * (1 - nv * nv), cosT = sqrt(max(1 - sin2, 0)), rs = (1.33 * nv - cosT) / (1.33 * nv + cosT), rp = (nv - 1.33 * cosT) / (nv + 1.33 * cosT), f = lerp(saturate(0.5 * (rs * rs + rp * rp)), 1, smoothstep(0.96, 1.04, sin2)); // past 48.6 degrees nothing gets out

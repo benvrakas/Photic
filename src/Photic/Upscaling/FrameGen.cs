@@ -41,15 +41,19 @@ namespace Photic
         /// What the player chose: made frames for every real one, 0 = as many as the screen has room for. And who makes them.
         public static int Wanted = 1; public static bool Nvidia { get; private set; }
         private static int _extra = 1; private static float _time; private static int _frames; private static Matrix4x4 _clipBefore; private static Vector3 _eyeBefore;
-        public static bool CanNvidia { get { if (_askedNvidia) return _canNvidia; if (!ExtraFiles.Has("nvngx_dlssg.dll") || !ExtraFiles.HasDlss) return false; _askedNvidia = true; try { _canNvidia = Dlss.Start() && SNU_CanMakeFrames() == 1; } catch (Exception e) { Plugin.Log.LogInfo(e.Message); } Dlss.PrintLog(); return _canNvidia; } }
-        private static bool _askedNvidia, _canNvidia;
-        /// Takes over the setting: off, FSR 2x, 3x, 4x, FSR Auto, DLSS 2x.
-        internal static void Follow(int choice) { bool nvidia = choice == 5 && CanNvidia; if (choice == 5 && !nvidia && !_told) { _told = true; ErrorMessage.AddMessage(ExtraFiles.NvidiaCard && !(ExtraFiles.Has("nvngx_dlssg.dll") && ExtraFiles.HasDlss) ? "DLSS frame generation: its files are missing (F9, page Extra Files). FSR 2x is used instead." : "DLSS frame generation needs an RTX 40 series card or newer. FSR 2x is used instead."); } Nvidia = nvidia; Wanted = choice == 4 ? 0 : choice == 5 ? 1 : choice; if (Wanted > 0) _extra = Wanted; }
+        public static bool CanNvidia => MostNvidia > 0;
+        /// Pictures NVIDIA's network may make here for every real one: 0 to 3, what card and driver say. Asking starts it, and then the network of ray reconstruction can no longer be changed.
+        public static int MostNvidia { get { if (_askedNvidia) return _mostNvidia; if (!ExtraFiles.Has("nvngx_dlssg.dll") || !ExtraFiles.HasDlss) return 0; _askedNvidia = true; try { _mostNvidia = Dlss.Start() ? SNU_CanMakeFrames() : 0; } catch (Exception e) { Plugin.Log.LogInfo(e.Message); } Dlss.PrintLog(); return _mostNvidia; } }
+        private static bool _askedNvidia; private static int _mostNvidia;
+        /// Whether 3x or 4x with DLSS (made pictures 2 or 3) can't be had. Before NVIDIA has been asked, the card's name decides.
+        internal static bool TooMany(int made) => _askedNvidia ? _mostNvidia < made : !ExtraFiles.Multi;
+        /// Takes over the setting: off, FSR 2x, 3x, 4x, FSR Auto, DLSS 2x, 3x, 4x.
+        internal static void Follow(int choice) { bool nvidia = choice >= 5 && CanNvidia; if (choice >= 5 && !nvidia && !_told) { _told = true; ErrorMessage.AddMessage(ExtraFiles.NvidiaCard && !(ExtraFiles.Has("nvngx_dlssg.dll") && ExtraFiles.HasDlss) ? "DLSS frame generation: its files are missing (F9, page Extra Files). FSR 2x is used instead." : "DLSS frame generation needs an RTX 40 series card or newer. FSR 2x is used instead."); } Nvidia = nvidia; Wanted = choice == 4 ? 0 : choice >= 5 ? nvidia ? Mathf.Min(choice - 4, MostNvidia) : 1 : choice; if (Wanted > 0) _extra = Wanted; }
         private static bool _told;
         // As many as fit into what the screen can show, up to what the player chose: more would never be seen, and cost real ones. Slow to change its mind, because every change is a small hitch.
         private static void Fit()
         {
-            int limit = Nvidia ? 1 : Wanted == 0 ? 3 : Wanted; _extra = Mathf.Min(_extra, limit); _time += Time.unscaledDeltaTime; _frames++; if (_time < 1.5f) return; float rate = _frames / _time, most = Mathf.Max(60, Screen.currentResolution.refreshRate); _time = 0; _frames = 0;
+            int limit = Wanted == 0 ? 3 : Wanted; _extra = Mathf.Min(_extra, limit); _time += Time.unscaledDeltaTime; _frames++; if (_time < 1.5f) return; float rate = _frames / _time, most = Mathf.Max(60, Screen.currentResolution.refreshRate); _time = 0; _frames = 0;
             while (_extra < limit && rate * (_extra + 2) <= most * 1.03f) _extra++; while (_extra > 1 && rate * (_extra + 1) > most * 1.2f) _extra--;
         }
 

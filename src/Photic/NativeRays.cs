@@ -75,7 +75,7 @@ namespace Photic
             public Vector4 Depth, Fog, Ambient, Sun, Air;
             public fixed float Water[12]; public fixed float Light[12]; public fixed int Moved[12];
             public Vector4 Fit, Tune; public fixed float Clouds[KickedUp.Most * 12];
-            public fixed int Silt[8]; public fixed float SiltStep[8]; public fixed float Movers[192]; public fixed float Ask[256]; public Vector4 SiltLook; public fixed int Sediment[12]; public Vector4 Other; public fixed float Rooms[132 * 4]; public fixed uint Bare[4]; // Rooms.cs; RayLamps.cs; Silt.cs, EffectLight.cs; the last is filled in on the card's side
+            public fixed int Silt[8]; public fixed float SiltStep[8]; public fixed float Movers[192]; public fixed float Ask[256]; public Vector4 SiltLook; public fixed int Sediment[12]; public Vector4 Other; public fixed float Rooms[132 * 4]; public fixed uint Bare[4]; public Vector4 Clear; public fixed float Puffs[Photic.Puffs.Most * 20]; // Rooms.cs; RayLamps.cs; Silt.cs, EffectLight.cs; the last is filled in on the card's side
             public IntPtr SumLight, SumThrough, FitLoss, FitGlow, LightHere, PointsOut, NewWater0, NewWater1, NewWater2, NewSediment; public fixed int NewSedimentAt[4]; // Sediment.cs
         }
 
@@ -126,6 +126,12 @@ namespace Photic
         [StructLayout(LayoutKind.Sequential)] public struct MemoryUse { public uint Blocks, Placed, Passed, Live; public ulong Bytes; }
         private static bool _pooled; private static readonly bool NoPool = Array.IndexOf(Environment.GetCommandLineArgs(), "-photic-own-memory") >= 0; // for tests
         /// The game asks the driver for memory for every small mesh, 0.4 ms each time. With this on they share a few large blocks.
+        [DllImport(Dll)] private static extern int SNM_GuardBudget(out uint over);
+        /// TRIAL(T-168), see GuardBudget in frame_hooks.cpp. The first call starts it. How often Unity asked for the card's memory while the game used more than Windows allows it.
+        public static (uint Over, bool On) MemoryBudget { get { bool on = SNM_GuardBudget(out uint over) == 1; return (over, on); } }
+        [DllImport(Dll)] private static extern int SNM_GuardSamplers(out uint made, out uint swapped);
+        /// Keeps the black flashes away (KI-48), see GuardSamplers in frame_hooks.cpp. The first call starts it. Tables of samplers made since, and how many of them would have reached the card's last sampler.
+        public static (uint Made, uint Swapped, bool On) SamplerTables { get { bool on = SNM_GuardSamplers(out uint made, out uint swapped) == 1; return (made, swapped, on); } }
         internal static void PoolMemory(bool on) { on &= !NoPool; if (on == _pooled) return; _pooled = on; if (SNM_PoolMemory(on ? 1 : 0) == 0) Plugin.Log.LogWarning("Smoother Loading could not start"); }
         public static MemoryUse Memory { get { MemoryUse u; SNM_MemoryUse(&u); return u; } }
         /// For finding hitches: how long the driver was busy with one kind of call since the last look. Kinds: new pipeline states, new compute shaders, new memory, new textures and buffers in memory that is there already, work handed to the card.
@@ -151,7 +157,7 @@ namespace Photic
                 bool ok = SNM_Connected() == 1; int card = ok ? SNM_Card() : 0; Rays = card == 2;
                 _event = SNM_RenderEvent();
                 PrintLog();
-                if (ok) { HookFrameStart(); PoolMemory(Settings.Pooled.On); }
+                if (ok) { HookFrameStart(); _ = SamplerTables; _ = MemoryBudget; PoolMemory(Settings.Pooled.On); }
                 if (!ok) Plugin.Log.LogError("The ray tracing plugin loaded, but Unity did not connect it.");
                 return ok && card > 0;
             }
@@ -308,12 +314,12 @@ namespace Photic
             if (_marker != null) c.DispatchCompute(_marker, 0, 7, 11, 1 + ((int)part - 4) * 2 + (end ? 1 : 0));
         }
 
+        private static readonly byte[] LogText = new byte[8192];
+        /// On any thread; see Running.
         public static void PrintLog()
         {
-            var b = new byte[8192];
-            int n;
-            fixed (byte* p = b) n = SNM_TakeLog(p, b.Length);
-            if (n > 0) foreach (var line in Encoding.UTF8.GetString(b, 0, n).Split('\n')) if (line.Length > 0) Plugin.Log.LogInfo("[native] " + line);
+            string said; lock (LogText) { int n; fixed (byte* p = LogText) n = SNM_TakeLog(p, LogText.Length); if (n <= 0) return; said = Encoding.UTF8.GetString(LogText, 0, n); }
+            foreach (var line in said.Split('\n')) if (line.Length > 0) Plugin.Log.LogInfo("[native] " + line);
         }
     }
 }

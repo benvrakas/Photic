@@ -6,8 +6,11 @@
 0.15 Submersible_SeaMoth_indoor
 0.5 Submersible_SeaMoth
 
-# Light panels on base walls: about as bright a room as in the original game.
-1.35 Base_interior_01_wallmods_01
+# Lamps in bases: about as bright as in the original game (test "base-lights").
+# Three numbers with / between them are red/green/blue. The strips of the large room are blue, yet the game lights it white.
+0.4 Base_interior_01_wallmods_01
+4.6 Base_Interior_Room_Generic_Ceilingmods_01
+19/4.8/4 Large_Room_Interior_Ceiling
 
 # Lights on the outside of bases, and glowing kelp.
 2 Base_exterior_Corridor_01

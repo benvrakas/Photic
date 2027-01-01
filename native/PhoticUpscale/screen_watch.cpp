@@ -20,15 +20,16 @@ namespace watch
     // kind: as in FrameNote; 4 = plain, 10 = the game handed a frame over, 11 = the screen showed picture "id" at "in", 12 = the same as told by a refresh without a new picture
     struct Line { uint32_t kind, id; int64_t in, out, begun, ready, target; uint32_t sync, flags; int32_t strip; uint32_t refresh, result; };
     static std::mutex g_lock; static std::vector<Line> g_lines; static std::atomic<bool> g_on; static std::thread g_asker;
-    static const UINT kRows = 16, kRing = 8;
-    static int g_strips, g_strip; static UINT g_pitch, g_width; static DXGI_FORMAT g_format; static ComPtr<ID3D12Resource> g_back, g_times; static ComPtr<ID3D12QueryHeap> g_queries;
+    static const UINT kRing = 8; static UINT g_rows = 16;
+    static bool g_whole; static int g_strips, g_strip; static UINT g_pitch, g_width; static DXGI_FORMAT g_format; static ComPtr<ID3D12Resource> g_back, g_times; static ComPtr<ID3D12QueryHeap> g_queries;
     static ComPtr<ID3D12CommandAllocator> g_allocators[kRing]; static ComPtr<ID3D12GraphicsCommandList> g_list; static ComPtr<ID3D12Fence> g_fence; static uint64_t g_value; static HANDLE g_event;
 
-    static bool Prepare(int strips)
+    static bool Prepare(int strips) // below 0: that many, but each six pictures a strip further down, so that a still picture comes out whole
     {
+        g_whole = strips < 0; strips = strips < 0 ? -strips : strips; g_rows = strips > 2000 ? 1 : 16; // many: one row each, to look for black pictures over minutes
         ComPtr<ID3D12Device> d; if (!g_chain || !g_queue || FAILED(g_queue->GetDevice(IID_PPV_ARGS(&d)))) return false; DXGI_SWAP_CHAIN_DESC1 s; g_chain->GetDesc1(&s);
         g_width = s.Width; g_format = s.Format; g_pitch = (s.Width * 4 + 255) & ~255u; g_strips = strips; g_strip = 0; g_back.Reset(); g_times.Reset(); g_queries.Reset(); if (!strips) return true;
-        D3D12_HEAP_PROPERTIES h = { D3D12_HEAP_TYPE_READBACK }; D3D12_RESOURCE_DESC b = { D3D12_RESOURCE_DIMENSION_BUFFER, 0, (UINT64)g_pitch * kRows * strips, 1, 1, 1, DXGI_FORMAT_UNKNOWN, { 1, 0 }, D3D12_TEXTURE_LAYOUT_ROW_MAJOR };
+        D3D12_HEAP_PROPERTIES h = { D3D12_HEAP_TYPE_READBACK }; D3D12_RESOURCE_DESC b = { D3D12_RESOURCE_DIMENSION_BUFFER, 0, (UINT64)g_pitch * g_rows * strips, 1, 1, 1, DXGI_FORMAT_UNKNOWN, { 1, 0 }, D3D12_TEXTURE_LAYOUT_ROW_MAJOR };
         if (FAILED(d->CreateCommittedResource(&h, D3D12_HEAP_FLAG_NONE, &b, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&g_back)))) return false;
         b.Width = 8ull * strips; if (FAILED(d->CreateCommittedResource(&h, D3D12_HEAP_FLAG_NONE, &b, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&g_times)))) return false;
         D3D12_QUERY_HEAP_DESC q = { D3D12_QUERY_HEAP_TYPE_TIMESTAMP, (UINT)strips }; if (FAILED(d->CreateQueryHeap(&q, IID_PPV_ARGS(&g_queries)))) return false;
@@ -46,7 +47,7 @@ namespace watch
         a->Reset(); g_list->Reset(a, nullptr); g_list->EndQuery(g_queries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, n); g_list->ResolveQueryData(g_queries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, n, 1, g_times.Get(), n * 8);
         D3D12_RESOURCE_BARRIER b = {}; b.Transition = { r.Get(), 0, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE }; g_list->ResourceBarrier(1, &b);
         D3D12_TEXTURE_COPY_LOCATION from = {}, to = {}; from.pResource = r.Get(); from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; to.pResource = g_back.Get(); to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-        to.PlacedFootprint.Offset = (UINT64)g_pitch * kRows * n; to.PlacedFootprint.Footprint = { d.Format, g_width, kRows, 1, g_pitch }; UINT top = d.Height * 2 / 5; D3D12_BOX box = { 0, top, 0, g_width, top + kRows, 1 };
+        to.PlacedFootprint.Offset = (UINT64)g_pitch * g_rows * n; to.PlacedFootprint.Footprint = { d.Format, g_width, g_rows, 1, g_pitch }; UINT top = g_whole ? n / 6 % (d.Height / g_rows) * g_rows : d.Height * 2 / 5; D3D12_BOX box = { 0, top, 0, g_width, top + g_rows, 1 };
         g_list->CopyTextureRegion(&to, 0, 0, 0, &from, &box); std::swap(b.Transition.StateBefore, b.Transition.StateAfter); g_list->ResourceBarrier(1, &b); g_list->Close();
         ID3D12CommandList* one = g_list.Get(); g_queue->ExecuteCommandLists(1, &one); g_queue->Signal(g_fence.Get(), ++g_value); return n;
     }
@@ -106,10 +107,10 @@ namespace watch
         if (g_fence && g_fence->GetCompletedValue() < g_value) { g_fence->SetEventOnCompletion(g_value, g_event); WaitForSingleObject(g_event, 2000); }
         LARGE_INTEGER f; QueryPerformanceFrequency(&f); UINT64 tick = 0, card = 0, cpu = 0; g_queue->GetTimestampFrequency(&tick); g_queue->GetClockCalibration(&card, &cpu); uint64_t* t = nullptr; if (g_times) g_times->Map(0, nullptr, (void**)&t);
         FILE* o = _wfopen((std::wstring(file) + L".csv").c_str(), L"w"); if (!o) return false; double ms = 1000.0 / f.QuadPart; int64_t zero = g_lines.empty() ? 0 : g_lines[0].out ? g_lines[0].out : g_lines[0].in; auto at = [&](int64_t q) { return q ? (q - zero) * ms : -1e6; };
-        DXGI_SWAP_CHAIN_DESC1 s; g_chain->GetDesc1(&s); fprintf(o, "# %ux%u format %u buffers %u flags 0x%x, strips of %u rows, %u bytes each\nkind,id,in,out,begun,ready,target,card,sync,flags,strip,refresh,result\n", s.Width, s.Height, s.Format, s.BufferCount, s.Flags, kRows, g_pitch);
+        DXGI_SWAP_CHAIN_DESC1 s; g_chain->GetDesc1(&s); fprintf(o, "# %ux%u format %u buffers %u flags 0x%x, strips of %u rows, %u bytes each\nkind,id,in,out,begun,ready,target,card,sync,flags,strip,refresh,result\n", s.Width, s.Height, s.Format, s.BufferCount, s.Flags, g_rows, g_pitch);
         for (auto& l : g_lines) fprintf(o, "%u,%u,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%u,%u,%d,%u,0x%x\n", l.kind, l.id, at(l.in), at(l.out), at(l.begun), at(l.ready), at(l.target), t && l.strip >= 0 ? at((int64_t)cpu) + ((double)t[l.strip] - (double)card) * 1000.0 / tick : -1e6, l.sync, l.flags, l.strip, l.refresh, l.result);
         fclose(o); if (g_times) g_times->Unmap(0, nullptr);
-        if (g_back) { void* p; if (SUCCEEDED(g_back->Map(0, nullptr, &p))) { if (FILE* r = _wfopen((std::wstring(file) + L".raw").c_str(), L"wb")) { fwrite(p, (size_t)g_pitch * kRows, g_strip, r); fclose(r); } g_back->Unmap(0, nullptr); } g_back.Reset(); }
+        if (g_back) { void* p; if (SUCCEEDED(g_back->Map(0, nullptr, &p))) { if (FILE* r = _wfopen((std::wstring(file) + L".raw").c_str(), L"wb")) { fwrite(p, (size_t)g_pitch * g_rows, g_strip, r); fclose(r); } g_back->Unmap(0, nullptr); } g_back.Reset(); }
         return true;
     }
 }

@@ -20,13 +20,14 @@ namespace Photic
 
         private class Item
         {
-            public Renderer Renderer; public MeshFilter Filter; // no filter on animated objects
+            public Renderer Renderer; public bool Dead; /* a lamp of an abandoned base */ public MeshFilter Filter; // no filter on animated objects
             public GameObject Object; public int Id, Slot, MeshId, Seen; public int Listing, ListAt; public bool Changed, Gone; /* in _changes; no longer in the scene */ public uint ToldMesh, ToldFlags; public bool Layer, Land; // painted over the ground; part of the ground
             public RayMesh Mesh;
             public int[] MaterialIds;      // every material on the object, to notice changes
             public int[] Used;             // those of the parts we trace
             public uint[] Table;           // and where they are in the material table
             public bool Cutout, Glows, Indoors, Still, Soft, Creature; // Still: large scenery that never moves; silt lies on it (silt.hlsl)
+            public bool Pod;               // belongs to the escape pod
             public int Looks;             // the game sets an object's surroundings a little after making it, so look more than once
             public Setting Kind;          // the slider it listens to as a light source
             public RayBones.Bender Bender; // for animated objects
@@ -169,7 +170,7 @@ namespace Photic
         // Runs early in the frame, when the render thread is most likely to be idle.
         private void Update()
         {
-            FinishReading();
+            Running.Doing = "looking through the scene and sending shapes"; FinishReading();
             LastCost = _cost; _cost = default; DropHidden();
             bool loading = WaitScreen.IsWaiting;
             if (_settings != Settings.Version) { _settings = Settings.Version; _materials.ApplyNearby(); _materials.ApplyShine(); _compare = true; }
@@ -204,7 +205,7 @@ namespace Photic
                 _cost.Send = _clock.Elapsed.TotalMilliseconds;
             }
             RenderTexture.active = active;
-            if (_newMesh.Count > 0) NativeRays.Mark();
+            if (_newMesh.Count > 0) NativeRays.Mark(); Running.Doing = null;
         }
 
         // Asking Unity for a mesh's buffers waits until the render thread has finished everything it was given.
@@ -235,7 +236,7 @@ namespace Photic
 
         private void LateUpdate()
         {
-            SendNewMeshes(false); _clock.Restart(); Ground.Tick(WaitScreen.IsWaiting ? LoadingBudget : GroundBudget); _cost.Send += _clock.Elapsed.TotalMilliseconds;
+            Running.Doing = "sending shapes of the ground"; SendNewMeshes(false); _clock.Restart(); Ground.Tick(WaitScreen.IsWaiting ? LoadingBudget : GroundBudget); _cost.Send += _clock.Elapsed.TotalMilliseconds; Running.Doing = null;
             if (_items.Count == 0) return;
             if (_fadeEnds != int.MaxValue && Picture > _fadeEnds + 15) EndFades(); // done fading: rays go faster past things that are simply there
             _job = new ReadPositions { Rows = _rows, FromBone = _fromBone, Moved = _moved }.Schedule(_transforms); _job = _bones.Read(_job, _rows.GetUnsafeReadOnlyPtr());
@@ -247,7 +248,7 @@ namespace Photic
         {
             var eye = Watch.Camera; if (eye != null && eye.isActiveAndEnabled ? cam != eye : !cam.CompareTag("MainCamera")) return; // while loading there is none, but the scene still has to reach the card
             if (cam.cullingMask != 0) _mask = cam.cullingMask;
-            _clock.Restart();
+            Running.Doing = "handing the scene to the graphics card"; _clock.Restart();
             FinishReading();
             _bones.Send();
             _pace = Mathf.Lerp(_pace, Mathf.Clamp(Time.unscaledDeltaTime, 0.004f, 0.1f), 0.05f);
@@ -255,7 +256,7 @@ namespace Photic
             SendMoves();
             NativeRays.Budget = WaitScreen.IsWaiting ? 500000u : 60000u; var f = new NativeRays.Frame { TriangleBudget = NativeRays.Budget, Check = NativeRays.InFrame ? 2 : 0 };
             NativeRays.Submit(ref f);
-            AfterUpdate?.Invoke(cam);
+            AfterUpdate?.Invoke(cam); Running.Doing = null;
             _cost.Submit = _clock.Elapsed.TotalMilliseconds;
         }
 
@@ -403,14 +404,26 @@ namespace Photic
         /// Whether the game counts a thing as inside a base or vehicle.
         internal static bool IsIndoors(Renderer r) { if (!r.HasPropertyBlock()) return false; _asked = _asked ?? new MaterialPropertyBlock(); r.GetPropertyBlock(_asked); return IsIndoors(_asked); }
         private static bool IsIndoors(MaterialPropertyBlock b) => b.GetVector(Exposure).w != 0 && b.GetFloat(IsOutdoors) == 0;
+        // TRIAL(T-170): when the escape pod is hit, the game dims the even light in it to let the red alarm lamps show, but the white ring on its ceiling goes on glowing. There that ring lights nothing; here its light drowned the red. So the pod's glowing parts give the same share of their light as the even light has left.
+        public static bool PodGlowFollows = true; private static float _podLight = 1; private static int _podAt = -1;
+        /// The even light in the pod, as a share of what it is when the pod is whole.
+        public static float PodLight
+        {
+            get
+            {
+                if (_podAt == Time.frameCount) return _podLight; _podAt = Time.frameCount; _podLight = 1; var pod = EscapePod.main; var c = pod != null ? pod.escapePodCinematicControl : null; if (!PodGlowFollows || c == null || c.interiorSky == null || c.lightingControl == null) return 1;
+                foreach (var s in c.lightingControl.skies) if (s.sky == c.interiorSky && s.masterIntensities.Length > 0 && s.diffIntensities.Length > 0) { float whole = s.masterIntensities[0] * s.diffIntensities[0]; if (whole > 0) _podLight = Mathf.Clamp01(c.interiorSky.MasterIntensity * c.interiorSky.DiffIntensity / whole); } return _podLight;
+            }
+        }
+
         // Whether the object is inside a base, and whether its glowing parts have power. The game keeps both on the object itself.
         private void ReadState(Item item)
         {
-            item.Looks++;
-            if (!item.Renderer.HasPropertyBlock()) return;
+            if (item.Looks++ == 0) { item.Pod = item.Renderer.GetComponentInParent<EscapePod>() != null; if (item.Dead = BaseLamps.Dead(item.Renderer)) BaseLamps.Leave(item.Renderer); }
+            bool lamp = item.Kind == Settings.BaseInside || item.Kind == Settings.BaseOutside; if (!lamp && !item.Dead && !item.Renderer.HasPropertyBlock()) return;
             item.Renderer.GetPropertyBlock(_block);
-            float power = 1 - Mathf.Clamp01(_block.GetFloat(PowerLoss));
-            bool indoors = IsIndoors(_block);
+            float power = 1 - Mathf.Clamp01(_block.GetFloat(PowerLoss)); if (item.Pod) power *= PodLight; if (item.Dead && BaseLamps.Dark) power = 0;
+            bool indoors = IsIndoors(_block); if (lamp) { var kind = indoors ? Settings.BaseInside : Settings.BaseOutside; if (kind != item.Kind) { item.Kind = kind; Change(item); } BaseLamps.Set(item.Renderer, _block, kind); }
             if (power == item.Power && indoors == item.Indoors) return;
             LightChange.Panel(Mathf.Abs(power - item.Power)); item.Power = power; item.Indoors = indoors; Change(item);
         }
@@ -418,7 +431,7 @@ namespace Photic
         {
             if (r.GetComponentInParent<Vehicle>() != null) return Settings.GlowVehicle;
             var sub = r.GetComponentInParent<SubRoot>(); if (sub != null && sub.isCyclops) return Settings.GlowVehicle;
-            if (sub != null || r.GetComponentInParent<Constructable>() != null) return Settings.GlowBase;
+            if (BaseLamps.Any(r)) return Settings.BaseOutside; // or inside: ReadState
             if (r.GetComponentInParent<Creature>() != null || r.GetComponentInParent<VFXSchoolFish>() != null) return Settings.GlowCreature;
             string name = "";
             r.GetSharedMaterials(Seen); foreach (var m in Seen) if (m != null) name += m.name.ToLowerInvariant() + " ";
